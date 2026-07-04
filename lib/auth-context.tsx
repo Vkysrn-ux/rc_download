@@ -21,6 +21,7 @@ interface AuthContextType {
     email: string,
     phone: string,
     password: string,
+    refCode?: string,
   ) => Promise<{ ok: boolean; error?: string }>
   logout: () => Promise<void>
   refreshUser: () => Promise<void>
@@ -45,11 +46,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(me)
   }
 
-  const signup = async (name: string, email: string, phone: string, password: string) => {
+  const signup = async (name: string, email: string, phone: string, password: string, refCode?: string) => {
     const res = await fetch("/api/auth/signup", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name, email, phone, password }),
+      body: JSON.stringify({ name, email, phone, password, ...(refCode ? { refCode } : {}) }),
     })
     const json = await res.json().catch(() => ({}))
     if (!res.ok) return { ok: false, error: json?.error || "Signup failed" }

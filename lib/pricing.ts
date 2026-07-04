@@ -11,6 +11,9 @@ export const REGISTERED_PAN_DETAILS_PRICE_INR = 18
 export const GUEST_PAN_DETAILS_PRICE_INR = 20
 export const MIN_WALLET_RECHARGE_INR = 50
 
+export const REFERRAL_SIGNUP_BONUS_INR = 30
+export const REFERRAL_REWARD_INR = 30
+
 export function getRcDownloadPriceInr(isGuest: boolean) {
   return isGuest ? GUEST_RC_DOWNLOAD_PRICE_INR : REGISTERED_RC_DOWNLOAD_PRICE_INR
 }

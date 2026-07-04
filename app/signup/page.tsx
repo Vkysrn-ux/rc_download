@@ -2,8 +2,8 @@
 
 import type React from "react"
 
-import { useState } from "react"
-import { useRouter } from "next/navigation"
+import { useEffect, useState } from "react"
+import { useRouter, useSearchParams } from "next/navigation"
 import Link from "next/link"
 import { useAuth } from "@/lib/auth-context"
 import { Button } from "@/components/ui/button"
@@ -14,8 +14,10 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 
 export default function SignupPage() {
   const router = useRouter()
+  const searchParams = useSearchParams()
   const { signup } = useAuth()
 
+  const [refCode, setRefCode] = useState("")
   const [name, setName] = useState("")
   const [email, setEmail] = useState("")
   const [phone, setPhone] = useState("+91")
@@ -24,6 +26,11 @@ export default function SignupPage() {
   const [error, setError] = useState("")
   const [info, setInfo] = useState("")
   const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    const ref = searchParams.get("ref")
+    if (ref) setRefCode(ref.toUpperCase())
+  }, [searchParams])
 
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -56,7 +63,7 @@ export default function SignupPage() {
     }
 
     setLoading(true)
-    const result = await signup(trimmedName, trimmedEmail, trimmedPhone, password)
+    const result = await signup(trimmedName, trimmedEmail, trimmedPhone, password, refCode || undefined)
     if (!result.ok) {
       setError(result.error || "Signup failed")
       setLoading(false)
@@ -143,8 +150,19 @@ export default function SignupPage() {
                 required
               />
             </div>
+            <div className="space-y-2">
+              <Label htmlFor="refCode">Referral Code (optional)</Label>
+              <Input
+                id="refCode"
+                type="text"
+                placeholder="e.g. RCAB12CD"
+                value={refCode}
+                onChange={(e) => setRefCode(e.target.value.toUpperCase())}
+                autoComplete="off"
+              />
+            </div>
             <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? "Creating account..." : "Sign up"}
+              {loading ? "Creating account..." : "Sign up & Get ₹30 Bonus"}
             </Button>
           </form>
         </CardContent>

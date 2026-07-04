@@ -3,12 +3,15 @@ import { z } from "zod"
 import bcrypt from "bcryptjs"
 import crypto from "crypto"
 import { dbQuery } from "@/lib/server/db"
+import { createUniqueReferralCode, findUserByReferralCode, applyReferralReward } from "@/lib/server/referral"
+import { REFERRAL_SIGNUP_BONUS_INR } from "@/lib/pricing"
 
 const SignupSchema = z.object({
   name: z.string().trim().min(1).max(255),
   email: z.string().email(),
   phone: z.string().trim().min(1).max(32),
   password: z.string().min(6).max(200),
+  refCode: z.string().trim().max(20).optional(),
 })
 
 export async function POST(req: Request) {
@@ -21,6 +24,7 @@ export async function POST(req: Request) {
     const name = parsed.data.name.trim()
     const phoneRaw = parsed.data.phone.trim()
     const password = parsed.data.password
+    const refCode = parsed.data.refCode?.toUpperCase().trim() || null
 
     const existing = await dbQuery<{ id: string }>("SELECT id FROM users WHERE email = ? LIMIT 1", [email])
     if (existing[0]) return NextResponse.json({ ok: false, error: "Email already exists" }, { status: 409 })
@@ -37,24 +41,50 @@ export async function POST(req: Request) {
     const existingPhone = await dbQuery<{ id: string }>("SELECT id FROM users WHERE phone = ? LIMIT 1", [phone])
     if (existingPhone[0]) return NextResponse.json({ ok: false, error: "Mobile number already exists" }, { status: 409 })
 
+    // Validate referral code if provided
+    let referrerId: string | null = null
+    if (refCode) {
+      const referrer = await findUserByReferralCode(refCode)
+      if (referrer) referrerId = referrer.id
+    }
+
     const userId = crypto.randomUUID()
     const passwordHash = await bcrypt.hash(password, 12)
+    const myReferralCode = await createUniqueReferralCode()
+
+    // Signup bonus: ₹30 if referred, otherwise ₹0 (referral reward applied below)
+    const initialBalance = referrerId ? 0 : 0
 
     await dbQuery(
-      "INSERT INTO users (id, email, phone, name, password_hash, role, wallet_balance, email_verified_at) VALUES (?, ?, ?, ?, ?, 'user', 0, NOW())",
-      [userId, email, phone, name, passwordHash],
+      `INSERT INTO users (id, email, phone, name, password_hash, role, wallet_balance, email_verified_at, referral_code, referred_by_user_id)
+       VALUES (?, ?, ?, ?, ?, 'user', ?, NOW(), ?, ?)`,
+      [userId, email, phone, name, passwordHash, initialBalance, myReferralCode, referrerId],
     )
 
-    return NextResponse.json({ ok: true })
+    // Apply referral reward (credits both wallets + notifies referrer via WhatsApp)
+    if (referrerId) {
+      await applyReferralReward(userId).catch((err) => {
+        console.error("[signup] referral reward failed:", err?.message)
+      })
+    } else {
+      // No referral — still give the signup bonus
+      await dbQuery(
+        "UPDATE users SET wallet_balance = wallet_balance + ? WHERE id = ?",
+        [REFERRAL_SIGNUP_BONUS_INR, userId],
+      )
+      await dbQuery(
+        `INSERT INTO transactions (id, user_id, type, amount, status, payment_method, description)
+         VALUES (?, ?, 'recharge', ?, 'completed', 'wallet', 'Welcome bonus')`,
+        [crypto.randomUUID(), userId, REFERRAL_SIGNUP_BONUS_INR],
+      )
+    }
+
+    return NextResponse.json({ ok: true, referralCode: myReferralCode })
   } catch (error: any) {
     const msg = typeof error?.message === "string" ? error.message : ""
     if (error?.code === "ER_BAD_FIELD_ERROR" && msg.toLowerCase().includes("phone")) {
       return NextResponse.json(
-        {
-          ok: false,
-          error:
-            "Database schema is outdated (missing users.phone). Run `db/schema.sql` on a fresh DB or apply `db/migrations/001_add_users_phone.sql` to your existing DB.",
-        },
+        { ok: false, error: "Database schema is outdated. Run db/migrations/002_add_referral.sql." },
         { status: 500 },
       )
     }

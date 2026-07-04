@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { ChevronDown, FileClock, FileImage, FileText, IdCard, LogOut, MessageCircle, Plus, Search, Smartphone, Wallet, WalletCards, Zap } from "lucide-react"
+import { ChevronDown, Copy, FileClock, FileImage, FileText, Gift, IdCard, LogOut, MessageCircle, Plus, Search, Smartphone, Wallet, WalletCards, Zap } from "lucide-react"
 
 
 import { useAuth } from "@/lib/auth-context"
@@ -116,6 +116,14 @@ export default function DashboardPage() {
   const [ownerHistoryData, setOwnerHistoryData] = useState<any | null>(null)
   const [ownerHistoryFetchedReg, setOwnerHistoryFetchedReg] = useState("")
 
+  const [referralStats, setReferralStats] = useState<{
+    referralCode: string | null
+    totalReferrals: number
+    totalEarned: number
+    referralLink: string | null
+  } | null>(null)
+  const [referralCopied, setReferralCopied] = useState(false)
+
   // Restore cached data on SPA navigation (not on refresh)
   useEffect(() => {
     if (isRefresh.current) return
@@ -127,6 +135,13 @@ export default function DashboardPage() {
     if (cachedOwner) { setOwnerHistoryData(cachedOwner); setOwnerHistoryFetchedReg(readCache("dash_ownerHistoryFetchedReg") || "") }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+  useEffect(() => {
+    fetch("/api/referral/info")
+      .then((r) => r.json())
+      .then((d) => { if (d?.ok) setReferralStats(d) })
+      .catch(() => {})
+  }, [])
+
   const eventSourceRef = useRef<EventSource | null>(null)
   const isAdmin = user?.role === "admin"
 
@@ -1297,6 +1312,64 @@ export default function DashboardPage() {
                   </p>
                 </div>
               </div>
+            </CardContent>
+          </Card>
+          <Card className="shadow-md">
+            <CardHeader>
+              <CardTitle className="text-xl sm:text-2xl flex items-center gap-2">
+                <Gift className="h-5 w-5 text-primary" />
+                Refer & Earn
+              </CardTitle>
+              <CardDescription>Earn ₹30 for every friend who signs up. They get ₹30 too!</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div className="rounded-lg border bg-muted/20 p-4 text-center">
+                  <div className="text-3xl font-bold tabular-nums text-primary">
+                    {referralStats?.totalReferrals ?? "—"}
+                  </div>
+                  <div className="text-sm text-muted-foreground mt-1">Friends Referred</div>
+                </div>
+                <div className="rounded-lg border bg-muted/20 p-4 text-center">
+                  <div className="text-3xl font-bold tabular-nums text-primary">
+                    {referralStats ? `₹${referralStats.totalEarned}` : "—"}
+                  </div>
+                  <div className="text-sm text-muted-foreground mt-1">Total Earned</div>
+                </div>
+              </div>
+
+              {referralStats?.referralLink ? (
+                <div className="space-y-2">
+                  <div className="text-sm font-medium">Your referral link</div>
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 rounded-md border bg-muted/30 px-3 py-2 text-sm font-mono truncate select-all">
+                      {referralStats.referralLink}
+                    </div>
+                    <button
+                      type="button"
+                      className="shrink-0 rounded-md border bg-white px-3 py-2 text-sm hover:bg-muted/30 transition flex items-center gap-1"
+                      onClick={() => {
+                        navigator.clipboard.writeText(referralStats.referralLink!).then(() => {
+                          setReferralCopied(true)
+                          setTimeout(() => setReferralCopied(false), 2000)
+                        }).catch(() => {})
+                      }}
+                    >
+                      <Copy className="h-4 w-4" />
+                      {referralCopied ? "Copied!" : "Copy"}
+                    </button>
+                  </div>
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(`Join VehicleRCDownload.com and get ₹30 in your wallet!\n\n${referralStats.referralLink}`)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 rounded-md bg-green-600 text-white px-4 py-2 text-sm font-medium hover:bg-green-700 transition"
+                  >
+                    <MessageCircle className="h-4 w-4" />
+                    Share on WhatsApp
+                  </a>
+                </div>
+              ) : null}
             </CardContent>
           </Card>
         </div>
