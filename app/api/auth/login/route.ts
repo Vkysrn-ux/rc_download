@@ -85,6 +85,7 @@ export async function POST(req: Request) {
     }
 
     await setSessionCookie(user.id)
+    dbQuery("UPDATE users SET last_login_at = NOW() WHERE id = ?", [user.id]).catch(() => {})
     return NextResponse.json({
       ok: true,
       user: {
