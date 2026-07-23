@@ -6,7 +6,7 @@ import { useAuth } from "@/lib/auth-context"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
-import { FileText, LogOut, Users, DollarSign, Activity, TrendingUp, Download, CreditCard, Cloud, RefreshCcw, BarChart3 } from "lucide-react"
+import { FileText, LogOut, Users, DollarSign, Activity, TrendingUp, Download, CreditCard, Cloud, RefreshCcw, BarChart3, IndianRupee } from "lucide-react"
 
 interface Transaction {
   id: string
@@ -203,6 +203,13 @@ export default function AdminDashboardPage() {
                 <Button className="w-full justify-start h-12 text-base" onClick={() => router.push("/admin/users")}>
                   <Users className="h-5 w-5 mr-3" />
                   Manage Users
+                </Button>
+                <Button
+                  className="w-full justify-start h-12 text-base bg-green-600 hover:bg-green-700 text-white"
+                  onClick={() => router.push("/admin/revenue")}
+                >
+                  <IndianRupee className="h-5 w-5 mr-3" />
+                  Revenue Analytics
                 </Button>
                 <Button
                   variant="outline"
