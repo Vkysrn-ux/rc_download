@@ -135,6 +135,7 @@ function parseMessage(text: string): Command {
   if (rc2M) return { type: "rc2", query: rc2M[1] }
 
   // FTS = FASTag Status — free, registered users only (checked before RC so "RC ..." isn't shadowed).
+  // No longer in the menu (a bare vehicle number does the same), but kept so old habits still work.
   const ftsM = t.match(/^FTS\s+([A-Z0-9]+)/)
   if (ftsM) return { type: "fts", query: ftsM[1] }
 
@@ -151,6 +152,13 @@ function parseMessage(text: string): Command {
   if (ownM) return { type: "owner", query: ownM[1] }
 
   if (t === "BALANCE" || t === "WALLET") return { type: "balance" }
+
+  // A message that is only a vehicle number (spaces/dashes allowed) = FASTag status.
+  // Strict pattern so ordinary chat never triggers it: state code + RTO + series + 4 digits, or a BH-series number.
+  const bareVrn = t.replace(/[\s.-]/g, "")
+  if (/^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{4}$/.test(bareVrn) || /^\d{2}BH\d{4}[A-Z]{1,2}$/.test(bareVrn)) {
+    return { type: "fts", query: bareVrn }
+  }
 
   // Only an explicit greeting asks for the menu; anything else is a normal conversation.
   if (/^(HI+|HELLO|HEY|MENU|HELP)[\s!.]*$/.test(t)) return { type: "help" }
@@ -502,11 +510,13 @@ async function handleFastagStatus(phone: string, query: string, user: User | nul
 
   try {
     const { rows } = await fetchFastagStatus(reg)
+    // Someone sending just a vehicle number may have wanted the RC, so point them to it.
+    const rcHint = `\n\n📄 Need the RC copy? Reply *RC ${reg}*`
     if (!rows.length) {
-      await sendText(phone, `❌ No FASTag found for *${reg}*.`)
+      await sendText(phone, `❌ No FASTag found for *${reg}*.${rcHint}`)
       return
     }
-    await sendText(phone, formatFastag(reg, rows))
+    await sendText(phone, formatFastag(reg, rows) + rcHint)
   } catch (err: any) {
     console.error(`[wa-bot] FASTag status failed for ${reg}:`, err?.message || err)
     await sendText(phone, `❌ Unable to fetch FASTag status right now. Please try again later.`)
@@ -736,24 +746,20 @@ async function handleOwner(phone: string, query: string, user: User | null) {
 
 // ─── Public entry point ───────────────────────────────────────────────────────
 
-const HELP_TEXT = `👋 *Welcome to RC Download*
-Type and reply any command to get started:
+// Kept short on purpose: one line per command. QUOTE is still a command; the INS reply offers it.
+const HELP_TEXT = `👋 *Welcome to Vehicle RC Download*
+Send a Command or Reply:
 
-*RC TN99X1234* — (Get RC certificate image 🚗)
-*RC2 TN99X1234* — (Get mParivahan Virtual RC 📱, just ₹${REGISTERED_VIRTUAL_RC_PRICE_INR})
-*FTS TN99X1234* — (Check FASTag status, free for registered users 🏷️)
-*INS TN99X1234* — (Check vehicle insurance status 🛡️)
-*QUOTE TN99X1234* — (Get insurance quote + ₹${INSURANCE_PURCHASE_BONUS_INR} cashback 🎁)
-*PAN DRBPS0XXX0* — (Get PAN details 📋)
-*Mobile TN99X1234* — (Get linked mobile number 📱)
-*Owner TN99X1234* — (Get ownership history 👤)
-*Balance* — (Check your wallet balance 💰)
+🏷️ *TN99X1234* – FASTag status (just the number)
+🚗 *RC TN99X1234* – RC copy
+📱 *RC2 TN99X1234* – mParivahan RC (₹${REGISTERED_VIRTUAL_RC_PRICE_INR})
+🛡️ *INS TN99X1234* – Insurance
+👤 *OWNER TN99X1234* – Owner history
+📞 *MOBILE TN99X1234* – Linked mobile
+🪪 *PAN ABCDE1234F* – PAN details
+💰 *BALANCE* – Wallet
 
-🌐 Website: vehiclercdownload.com
-
-_Registered users: charges deducted from wallet_
-_New users: pay per request via payment link and scan QR_
-_Register and get free ₹30 in your wallet_`
+🎁 Register free, get ₹30: vehiclercdownload.com`
 
 export async function handleWhatsappMessage(jid: string, messageText: string) {
   const phone = jid.replace(/@.*$/, "")
