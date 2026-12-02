@@ -6,9 +6,9 @@ export const dynamic = "force-dynamic"
 export default async function RcRenderPage({
   searchParams,
 }: {
-  searchParams: Promise<{ token?: string }>
+  searchParams: Promise<{ token?: string; style?: string }>
 }) {
-  const { token } = await searchParams
+  const { token, style } = await searchParams
   if (!token) {
     return <div style={{ padding: 20, color: "red" }}>Missing token</div>
   }
@@ -21,7 +21,10 @@ export default async function RcRenderPage({
       </head>
       <body>
         <Suspense fallback={<div style={{ padding: 20 }}>Loading…</div>}>
-          <RcRenderClient token={token} />
+          <RcRenderClient
+            token={token}
+            style={style === "mparivahan" || style === "newstyle" ? style : "card"}
+          />
         </Suspense>
       </body>
     </html>

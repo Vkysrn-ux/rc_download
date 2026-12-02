@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
 import { RcDownloadStepper } from "@/components/rc-download-stepper"
 import { formatInr } from "@/lib/format"
-import { getRcDownloadPriceInr, getPanDetailsPriceInr, getRcToMobilePriceInr, getRcOwnerHistoryPriceInr, MIN_WALLET_RECHARGE_INR } from "@/lib/pricing"
+import { getRcFormatPriceInr, isVirtualRcFormat, getPanDetailsPriceInr, getRcToMobilePriceInr, getRcOwnerHistoryPriceInr, MIN_WALLET_RECHARGE_INR } from "@/lib/pricing"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -30,6 +30,7 @@ function PaymentConfirmContent() {
   const registration = searchParams.get("registration") || ""
   const pan = searchParams.get("pan") || ""
   const purpose = (searchParams.get("purpose") || "download") as "download" | "pan_details" | "rc_to_mobile" | "rc_owner_history"
+  const format = searchParams.get("format") || ""
   const isGuest = !isAuthenticated
 
   const [loading, setLoading] = useState(false)
@@ -43,12 +44,13 @@ function PaymentConfirmContent() {
     purpose === "pan_details" ? getPanDetailsPriceInr(isGuest) :
     purpose === "rc_to_mobile" ? getRcToMobilePriceInr(isGuest) :
     purpose === "rc_owner_history" ? getRcOwnerHistoryPriceInr(isGuest) :
-    getRcDownloadPriceInr(isGuest)
+    getRcFormatPriceInr(format, isGuest)
 
   const purposeLabel =
     purpose === "pan_details" ? "PAN Details" :
     purpose === "rc_to_mobile" ? "RC to Mobile Number" :
     purpose === "rc_owner_history" ? "RC Owner History" :
+    isVirtualRcFormat(format) ? "Virtual RC (mParivahan)" :
     "Vehicle RC Download"
 
   const purposeRef = purpose === "pan_details" ? pan : registration
@@ -77,7 +79,7 @@ function PaymentConfirmContent() {
       const res = await fetch("/api/download/purchase", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ registrationNumber: purposeRef, paymentMethod: "wallet", guest: isGuest }),
+        body: JSON.stringify({ registrationNumber: purposeRef, paymentMethod: "wallet", guest: isGuest, format: purpose === "download" ? format : undefined }),
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) {
@@ -98,7 +100,8 @@ function PaymentConfirmContent() {
         } else if (purpose === "rc_to_mobile" || purpose === "rc_owner_history") {
           router.push(`/services?purpose=${purpose}&registration=${encodeURIComponent(registration)}&transactionId=${encodeURIComponent(json?.transactionId || "")}`)
         } else {
-          router.push(`/payment/success?registration=${encodeURIComponent(registration)}&transactionId=${encodeURIComponent(json?.transactionId || "")}`)
+          const formatQs = format ? `&format=${encodeURIComponent(format)}` : ""
+          router.push(`/payment/success?registration=${encodeURIComponent(registration)}&transactionId=${encodeURIComponent(json?.transactionId || "")}${formatQs}`)
         }
       }, 1200)
     } catch {
@@ -131,6 +134,7 @@ function PaymentConfirmContent() {
         body.panNumber = pan
       } else {
         body.registrationNumber = registration
+        if (format) body.format = format
       }
 
       const res = await fetch("/api/finvedex/order", {

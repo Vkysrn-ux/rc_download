@@ -363,7 +363,8 @@ function getApnircB2bFallbackProviderFromEnv(): RcProvider | null {
   }
 }
 
-async function getCached(registrationNumber: string) {
+async function getCached(registrationNumber: string, maxAgeHours?: number) {
+  const ageFilter = maxAgeHours && maxAgeHours > 0 ? `AND d.created_at >= NOW() - INTERVAL ${Math.floor(maxAgeHours)} HOUR` : ""
   const rows = await dbQuery<{
     rc_json: any
     provider: string
@@ -382,7 +383,7 @@ async function getCached(registrationNumber: string) {
               LIMIT 1
             ) AS latest_external_provider_ref
      FROM rc_documents d
-     WHERE d.registration_number = ?
+     WHERE d.registration_number = ? ${ageFilter}
      ORDER BY d.created_at DESC
      LIMIT 1`,
     [registrationNumber],
@@ -547,6 +548,10 @@ export async function lookupRc(
     onProgress?: (event: RcLookupProgressEvent) => void
     userId?: string | null
     bypassCache?: boolean
+    /** Ignore cached results older than this. */
+    cacheMaxAgeHours?: number
+    /** Return only a cached result; never call the providers. */
+    cacheOnly?: boolean
   },
 ) {
   const registrationNumber = normalizeRegistration(registrationNumberRaw)
@@ -567,9 +572,9 @@ export async function lookupRc(
   const apnircB2bFallback = getApnircB2bFallbackProviderFromEnv()
   const hasExternal = providers.length > 0 || Boolean(apnircB2bFallback)
 
-  const shouldUseCache = !options?.bypassCache
+  const shouldUseCache = !options?.bypassCache || options?.cacheOnly
   if (shouldUseCache) {
-    const cachedResult = await getCached(registrationNumber)
+    const cachedResult = await getCached(registrationNumber, options?.cacheMaxAgeHours)
     const cached = cachedResult?.rcJson ?? null
     const cachedProviderRef = cachedResult?.sourceProviderRef ?? null
     if (cached) {
@@ -598,6 +603,8 @@ export async function lookupRc(
       }
     }
   }
+
+  if (options?.cacheOnly) return null
 
   if (mode === "mock" || !hasExternal) {
     const data = mockRCData[registrationNumber]
@@ -788,4 +795,29 @@ export async function lookupRc(
   if (hasExternal) throw new ExternalApiError(503, summary || "Server down now")
 
   throw new ExternalApiError(502, summary || "All RC providers failed")
+}
+
+/** How recent a pre-payment lookup must be to be delivered as-is after payment. */
+export const PAID_ORDER_CACHE_HOURS = 24
+
+/**
+ * Lookup for an order the customer has already paid for. Prefers the result fetched just before payment, so a
+ * provider outage between checkout and delivery doesn't leave them empty-handed; falls back to any older cached
+ * copy only when every provider is down.
+ */
+export async function lookupRcForPaidOrder(
+  registrationNumberRaw: string,
+  options?: { onProgress?: (event: RcLookupProgressEvent) => void; userId?: string | null },
+) {
+  try {
+    return await lookupRc(registrationNumberRaw, { ...options, cacheMaxAgeHours: PAID_ORDER_CACHE_HOURS })
+  } catch (error) {
+    if (!(error instanceof ExternalApiError) || error.status === 404) throw error
+    const stale = await lookupRc(registrationNumberRaw, { userId: options?.userId, cacheOnly: true }).catch(() => null)
+    if (stale) {
+      options?.onProgress?.({ type: "cache_hit" })
+      return stale
+    }
+    throw error
+  }
 }

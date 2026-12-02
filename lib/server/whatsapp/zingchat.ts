@@ -31,6 +31,22 @@ export async function sendText(phone: string, text: string) {
   await post("sendText", { number: normalizePhone(phone), text })
 }
 
+/**
+ * Sends a file as a WhatsApp document. Unlike images, documents are NOT re-compressed/downscaled by
+ * WhatsApp, which matters for tall images (the mParivahan RC is 1200x3888 and would be unreadable).
+ */
+export async function sendDocument(phone: string, base64: string, fileName: string, mimeType: string, caption?: string) {
+  const media = base64.replace(/^data:.*?;base64,/, "")
+  await post("sendMedia", {
+    number: normalizePhone(phone),
+    mediatype: "document",
+    mimetype: mimeType,
+    media,
+    caption: caption || "",
+    fileName,
+  })
+}
+
 export async function sendImage(phone: string, base64: string, caption?: string, mimeType = "image/jpeg") {
   // Evolution API expects raw base64 or a URL, NOT a data URI prefix.
   const media = base64.replace(/^data:.*?;base64,/, "");

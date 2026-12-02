@@ -7,9 +7,7 @@ export function getFinvedexConfig() {
   return { apiKey, apiSecret }
 }
 
-export function makeFinvedexOrderId(transactionId: string) {
-  return `rc${transactionId.replace(/-/g, "").slice(0, 18)}`
-}
+export { makeOrderRef as makeFinvedexOrderId } from "@/lib/order-ref"
 
 function finvedexHeaders() {
   const { apiKey, apiSecret } = getFinvedexConfig()
@@ -65,6 +63,14 @@ export async function createFinvedexOrder(params: {
 }
 
 export async function checkFinvedexOrderStatus(orderId: string): Promise<"completed" | "pending" | "failed"> {
+  const status = await checkFinvedexOrderStatusStrict(orderId)
+  return status === "not_found" || status === "error" ? "pending" : status
+}
+
+/** Like checkFinvedexOrderStatus, but tells "Finvedex has no such order" and "couldn't ask" apart from "pending". */
+export async function checkFinvedexOrderStatusStrict(
+  orderId: string,
+): Promise<"completed" | "pending" | "failed" | "not_found" | "error"> {
   try {
     const res = await fetch("https://www.finvedex.com/api/check-status", {
       method: "POST",
@@ -75,12 +81,20 @@ export async function checkFinvedexOrderStatus(orderId: string): Promise<"comple
     const json = await res.json().catch(() => null)
     console.log("[finvedex check-status] orderId:", orderId, "response:", JSON.stringify(json).slice(0, 200))
 
-    const status = String(json?.payment_status || json?.status || "").toUpperCase()
+    if (!json) return "error"
+    if (res.status === 404 || /not found/i.test(String(json?.error || ""))) return "not_found"
+
+    // Response shape: { status: "success", data: { payment_status: "pending" | "success" | ... } }.
+    // The top-level `status` only says the API *call* worked — reading it as the payment state made
+    // every unpaid order look paid.
+    const payment = json?.data && typeof json.data === "object" ? json.data : json
+    const status = String(payment?.payment_status ?? payment?.status ?? "").toUpperCase()
 
     if (status === "SUCCESS" || status === "COMPLETED" || status === "PAID") return "completed"
     if (status === "FAILED" || status === "FAILURE" || status === "CANCELLED" || status === "ERROR") return "failed"
+    if (!res.ok || !json?.data) return "error"
     return "pending"
   } catch {
-    return "pending"
+    return "error"
   }
 }

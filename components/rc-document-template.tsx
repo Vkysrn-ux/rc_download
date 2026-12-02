@@ -4,6 +4,8 @@ import type { CSSProperties } from "react"
 import { useEffect, useMemo, useState } from "react"
 import QRCode from "qrcode"
 
+import { transportBadge } from "@/lib/vehicle-transport"
+
 interface RCData {
   registrationNumber: string
   ownerName: string
@@ -28,6 +30,10 @@ interface RCData {
   registrationValidity?: string
   emissionNorms?: string
   unladenWeight?: string
+  grossVehicleWeight?: string
+  vehicleCategoryDescription?: string
+  permitNumber?: string
+  nationalPermitNumber?: string
 }
 
 interface RCDocumentTemplateProps {
@@ -201,6 +207,7 @@ export function RCDocumentTemplate({ data, side, id }: RCDocumentTemplateProps) 
   const ownerName = typeof data.ownerName === "string" ? data.ownerName : ""
   const chassisNumber = typeof data.chassisNumber === "string" ? data.chassisNumber : ""
   const state = registrationNumber.substring(0, 2).toUpperCase()
+  const badge = transportBadge(data)
   const regnDate = formatDateDdMmYyyy(data.registrationDate)
   const validity = data.registrationValidity?.trim() ? data.registrationValidity : addYearsDdMmYyyy(data.registrationDate, 15)
   const issueMonthYear = formatMonthYear(data.registrationDate)
@@ -402,7 +409,7 @@ export function RCDocumentTemplate({ data, side, id }: RCDocumentTemplateProps) 
             lineHeight: 1,
           }}
         >
-          NT
+          {badge}
         </div>
         <div
           className="font-bold"
@@ -588,7 +595,7 @@ export function RCDocumentTemplate({ data, side, id }: RCDocumentTemplateProps) 
           lineHeight: 1,
         }}
       >
-        NT
+        {badge}
       </div>
       <div
         className="font-bold"
@@ -697,10 +704,16 @@ export function RCDocumentTemplate({ data, side, id }: RCDocumentTemplateProps) 
           {displayUpper(data.model)}
         </div>
       </div>
-      <div className="text-black" style={field(250, 166, 300)}>
+      <div className="text-black" style={field(250, 166, 160)}>
         <div style={{ fontSize: x(10) }}>Color</div>
         <div className="font-bold" style={{ fontSize: x(12) }}>
           {displayUpper(data.color)}
+        </div>
+      </div>
+      <div className="text-black" style={field(418, 166, 160)}>
+        <div style={{ fontSize: x(10) }}>Gross Vehicle Wt (Kg)</div>
+        <div className="font-bold" style={{ fontSize: x(12) }}>
+          {displayValue(data.grossVehicleWeight)}
         </div>
       </div>
       <div className="text-black" style={field(250, 206, 300)}>

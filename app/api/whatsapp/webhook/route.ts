@@ -33,11 +33,18 @@ export async function POST(req: Request) {
         if ((key.remoteJid || "").endsWith("@g.us")) continue
 
         const ts = Number(item?.messageTimestamp || 0)
-        if (ts && Date.now() / 1000 - ts > 60) continue
-
         const jid: string = key.remoteJid || ""
         const text = extractText(item?.message || {}).trim()
-        if (!jid || !text) continue
+
+        if (ts && Date.now() / 1000 - ts > 60) {
+          // Stale delivery (e.g. replayed after downtime) — skipped, but logged so missing replies can be traced.
+          console.warn(`[wa-webhook] skipped message ${Math.round(Date.now() / 1000 - ts)}s old from ${jid}: ${text.slice(0, 40)}`)
+          continue
+        }
+        if (!jid || !text) {
+          console.warn(`[wa-webhook] skipped non-text message from ${jid || "unknown"} (${Object.keys(item?.message || {}).join(",")})`)
+          continue
+        }
 
         await handleWhatsappMessage(jid, text)
       }

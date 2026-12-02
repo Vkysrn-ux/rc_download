@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react"
 import { RCDocumentTemplate } from "@/components/rc-document-template"
+import VirtualRcTemplate from "@/components/virtual-rc"
+import NewRcStyleTemplate from "@/components/rc-new-style"
 
 interface RCData {
   registrationNumber: string
@@ -29,7 +31,13 @@ interface RCData {
   unladenWeight?: string
 }
 
-export default function RcRenderClient({ token }: { token: string }) {
+export default function RcRenderClient({
+  token,
+  style = "card",
+}: {
+  token: string
+  style?: "card" | "mparivahan" | "newstyle"
+}) {
   const [data, setData] = useState<RCData | null>(null)
   const [ready, setReady] = useState(false)
   const [error, setError] = useState("")
@@ -53,6 +61,11 @@ export default function RcRenderClient({ token }: { token: string }) {
 
   if (error) return <div style={{ padding: 20, color: "red" }}>{error}</div>
   if (!data) return <div id="rc-loading" style={{ padding: 20 }}>Loading…</div>
+
+  // mParivahan Virtual RC: the component flags its own canvas (data-ready) when fully drawn.
+  if (style === "mparivahan") return <VirtualRcTemplate data={data} id="rc-virtual" />
+  // New RC Style smart card: same data-ready contract, rendered at the template's full width.
+  if (style === "newstyle") return <NewRcStyleTemplate data={data} id="rc-newstyle" width={1204} />
 
   return (
     <div

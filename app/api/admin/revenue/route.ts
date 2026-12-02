@@ -13,17 +13,17 @@ export async function GET() {
   )
 
   const [guestTotal] = await dbQuery<{ total: string; count: string }>(
-    `SELECT COALESCE(SUM(amount),0) AS total, COUNT(*) AS count
+    `SELECT COALESCE(SUM(ABS(amount)),0) AS total, COUNT(*) AS count
      FROM transactions WHERE type='download' AND status='completed' AND user_id IS NULL`,
   )
 
   const [walletSpend] = await dbQuery<{ total: string; count: string }>(
-    `SELECT COALESCE(SUM(amount),0) AS total, COUNT(*) AS count
+    `SELECT COALESCE(SUM(ABS(amount)),0) AS total, COUNT(*) AS count
      FROM transactions WHERE type='download' AND status='completed' AND payment_method='wallet'`,
   )
 
   const [registeredDirect] = await dbQuery<{ total: string; count: string }>(
-    `SELECT COALESCE(SUM(amount),0) AS total, COUNT(*) AS count
+    `SELECT COALESCE(SUM(ABS(amount)),0) AS total, COUNT(*) AS count
      FROM transactions
      WHERE type='download' AND status='completed'
        AND user_id IS NOT NULL AND (payment_method IS NULL OR payment_method != 'wallet')`,
@@ -47,7 +47,7 @@ export async function GET() {
     `SELECT
        COALESCE(payment_method, 'unknown') AS payment_method,
        CASE WHEN user_id IS NULL THEN 'guest' ELSE 'registered' END AS user_type,
-       COALESCE(SUM(amount), 0) AS total,
+       COALESCE(SUM(ABS(amount)), 0) AS total,
        COUNT(*) AS count
      FROM transactions
      WHERE status='completed'
@@ -65,9 +65,9 @@ export async function GET() {
   }>(
     `SELECT
        DATE_FORMAT(created_at, '%Y-%m') AS month,
-       COALESCE(SUM(CASE WHEN type='recharge' THEN amount ELSE 0 END), 0)                          AS recharge_amount,
-       COALESCE(SUM(CASE WHEN type='download' AND user_id IS NULL THEN amount ELSE 0 END), 0)       AS guest_amount,
-       COALESCE(SUM(CASE WHEN type='download' AND payment_method='wallet' THEN amount ELSE 0 END), 0) AS wallet_spend,
+       COALESCE(SUM(CASE WHEN type='recharge' THEN ABS(amount) ELSE 0 END), 0)                          AS recharge_amount,
+       COALESCE(SUM(CASE WHEN type='download' AND user_id IS NULL THEN ABS(amount) ELSE 0 END), 0)       AS guest_amount,
+       COALESCE(SUM(CASE WHEN type='download' AND payment_method='wallet' THEN ABS(amount) ELSE 0 END), 0) AS wallet_spend,
        COUNT(CASE WHEN type='download' THEN 1 END)                                                  AS download_count
      FROM transactions
      WHERE status='completed'
@@ -90,9 +90,9 @@ export async function GET() {
        t.user_id,
        u.name,
        u.email,
-       COALESCE(SUM(CASE WHEN t.type='recharge' THEN t.amount ELSE 0 END), 0)  AS total_recharged,
-       COUNT(CASE WHEN t.type='recharge' THEN 1 END)                             AS recharge_count,
-       COALESCE(SUM(CASE WHEN t.type='download' AND t.payment_method='wallet' THEN t.amount ELSE 0 END), 0) AS total_spent,
+       COALESCE(SUM(CASE WHEN t.type='recharge' THEN ABS(t.amount) ELSE 0 END), 0)  AS total_recharged,
+       COUNT(CASE WHEN t.type='recharge' THEN 1 END)                               AS recharge_count,
+       COALESCE(SUM(CASE WHEN t.type='download' AND t.payment_method='wallet' THEN ABS(t.amount) ELSE 0 END), 0) AS total_spent,
        COUNT(CASE WHEN t.type='download' AND t.status='completed' THEN 1 END)   AS download_count
      FROM transactions t
      JOIN users u ON u.id = t.user_id

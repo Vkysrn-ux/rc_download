@@ -135,3 +135,32 @@
     display: none; /* Chrome/Safari */
   }
 }
+
+/* Attention glow for the "mParivahan" download button (paired with <NewBadge />). */
+@keyframes mp-glow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(0, 193, 255, 0); }
+  50% { box-shadow: 0 0 0 5px rgba(0, 193, 255, 0.28); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mp-glow { animation: mp-glow 2.4s ease-in-out infinite; }
+}
+
+/* Scrolling offer strip (<ReferralMarquee />). The track holds two copies of the items, so -50% loops seamlessly. */
+@keyframes rc-marquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+.rc-marquee-track { animation: rc-marquee 28s linear infinite; }
+.rc-marquee:hover .rc-marquee-track { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .rc-marquee-track { animation-duration: 90s; }
+}
+
+/* Gentle pulse for the referral banner's ₹50 badge. */
+@keyframes rc-pop {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rc-pop { animation: rc-pop 1.8s ease-in-out infinite; }
+}

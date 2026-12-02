@@ -17,6 +17,9 @@ const RCDocumentPairPreview = dynamic(
 )
 import Link from "next/link"
 import ServiceCatalog from "@/components/service-catalog"
+import ReferralBanner from "@/components/referral-banner"
+import ReferralMarquee from "@/components/referral-marquee"
+import HomeFaq from "@/components/home-faq"
 
 const ACCEPT_COOKIE_NAME = "rc_cookie_accepted"
 const ACCEPT_COOKIE_MAX_AGE = 60 * 60 * 24 * 365
@@ -107,13 +110,15 @@ export default function HomePageClient() {
     body.style.color = "#000000"
   }, [showVahanPreview])
 
-  const handlePay = () => {
+  const handlePay = (format: string) => {
     const registration = (guestRegistration || "").trim()
     if (!registration) {
       setGuestResult("Enter vehicle registration to continue.")
       return
     }
-    router.push(`/payment/confirm?registration=${encodeURIComponent(registration)}&source=upi&guest=true`)
+    router.push(
+      `/download?registrationNumber=${encodeURIComponent(registration)}&format=${encodeURIComponent(format)}&autostart=1`,
+    )
   }
 
   useEffect(() => {
@@ -140,6 +145,7 @@ export default function HomePageClient() {
   return (
     <div className="min-h-screen bg-gradient-to-b from-background via-blue-50/30 to-background">
       <header className="border-b bg-white shadow-sm sticky top-0 z-50">
+        <ReferralMarquee />
         <div className="container mx-auto px-4 py-4 flex items-center justify-center sm:justify-between">
           <div className="hidden sm:flex items-center gap-3">
             <div className="p-2 bg-primary rounded-lg">
@@ -176,6 +182,8 @@ export default function HomePageClient() {
             />
           </section>
 
+          <ReferralBanner className="max-w-4xl mx-auto" />
+
           <section className="hidden">
             <Card className="relative overflow-hidden hover:shadow-lg transition-shadow mt-6 md:mt-0">
               <CardHeader className="space-y-4">
@@ -208,7 +216,7 @@ export default function HomePageClient() {
                   />
 
                   <div className="mt-3 flex gap-3">
-                    <Button onClick={handlePay} className="w-full">
+                    <Button onClick={() => handlePay("card")} className="w-full">
                       Pay ₹23
                     </Button>
                   </div>
@@ -370,6 +378,8 @@ export default function HomePageClient() {
               </CardContent>
             </Card>
           </section>
+
+          <HomeFaq />
         </div>
       </main>
 

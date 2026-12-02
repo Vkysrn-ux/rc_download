@@ -4,12 +4,13 @@ import crypto from "crypto"
 import { dbQuery } from "@/lib/server/db"
 import { getCurrentUser } from "@/lib/server/session"
 import { WalletError, chargeWalletForDownload } from "@/lib/server/wallet"
-import { getRcDownloadPriceInr, REGISTERED_RC_DOWNLOAD_PRICE_INR } from "@/lib/pricing"
+import { getRcFormatPriceInr, rcDownloadDescription } from "@/lib/pricing"
 
 const PurchaseSchema = z.object({
   registrationNumber: z.string().min(4).max(32),
   paymentMethod: z.enum(["wallet", "upi"]),
   guest: z.boolean().optional(),
+  format: z.string().max(20).optional(),
 })
 
 function normalizeRegistration(value: string) {
@@ -24,8 +25,10 @@ export async function POST(req: Request) {
   const manualUpiEnabled = (process.env.PAYMENTS_ENABLE_MANUAL_UPI ?? "").toLowerCase() === "true"
   const user = await getCurrentUser().catch(() => null)
   const isGuest = !user
-  const price = getRcDownloadPriceInr(isGuest)
+  const format = parsed.data.format || ""
+  const price = getRcFormatPriceInr(format, isGuest)
   const registrationNumber = normalizeRegistration(parsed.data.registrationNumber)
+  const description = rcDownloadDescription(format, registrationNumber)
 
   const autoApprove = (process.env.PAYMENT_AUTO_APPROVE ?? "").toLowerCase() === "true"
 
@@ -36,8 +39,9 @@ export async function POST(req: Request) {
       const charged = await chargeWalletForDownload({
         userId: user.id,
         registrationNumber,
-        price: REGISTERED_RC_DOWNLOAD_PRICE_INR,
-        description: `Vehicle RC Download - ${registrationNumber}`,
+        price: getRcFormatPriceInr(format, false),
+        description,
+        delivered: false,
       })
       return NextResponse.json({ ok: true, status: "completed", transactionId: charged.transactionId, walletBalance: charged.walletBalance })
     } catch (error: any) {
@@ -62,7 +66,7 @@ export async function POST(req: Request) {
 
   await dbQuery(
     "INSERT INTO transactions (id, user_id, type, amount, status, payment_method, description, registration_number) VALUES (?, ?, 'download', ?, ?, 'upi', ?, ?)",
-    [txnId, userId, -price, status, `Vehicle RC Download - ${registrationNumber}`, registrationNumber],
+    [txnId, userId, -price, status, description, registrationNumber],
   )
 
   return NextResponse.json({ ok: true, status, transactionId: txnId })

@@ -1,14 +1,21 @@
 "use client"
 
 import { Suspense, useEffect, useRef, useState } from "react"
+import dynamic from "next/dynamic"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
-import { Home, FileImage, FileText, Smartphone } from "lucide-react"
+import { Home, FileImage, FileText, MessageCircle, Smartphone, Sparkles } from "lucide-react"
+import { makeOrderRef, supportWhatsAppUrl } from "@/lib/order-ref"
 import { RCDocumentTemplate } from "@/components/rc-document-template"
 import { RCDocumentPairPreview } from "@/components/rc-document-pair"
 import VirtualRcTemplate from "@/components/virtual-rc"
+import { downloadVirtualRcPng } from "@/lib/download-virtual-rc"
+import { NewBadge } from "@/components/new-badge"
+import type { RcFormat } from "@/components/rc-format-picker"
+
+const NewRcStyleTemplate = dynamic(() => import("@/components/rc-new-style"), { ssr: false })
 import { RcApiProgressChecklist, type RcApiStepStatus } from "@/components/rc-api-progress-checklist"
 import { RcDownloadStepper } from "@/components/rc-download-stepper"
 import html2canvas from "html2canvas"
@@ -16,6 +23,8 @@ import jsPDF from "jspdf"
 import { canvasToPdfImage, getClientPdfSettings } from "@/lib/pdf-client"
 
 const PDF_COMBINED_WIDTH_MM = 320
+const MAX_BUSY_RETRIES = 3
+const MAX_PAYMENT_WAITS = 36
 
 function getSessionRcData(transactionId: string): any | null {
   try {
@@ -28,22 +37,62 @@ function saveSessionRcData(transactionId: string, data: any) {
   try { sessionStorage.setItem(`rc_data_${transactionId}`, JSON.stringify(data)) } catch {}
 }
 
+function getSessionVirtualOnly(transactionId: string): boolean {
+  try { return sessionStorage.getItem(`rc_vonly_${transactionId}`) === "1" } catch { return false }
+}
+
+function saveSessionVirtualOnly(transactionId: string, value: boolean) {
+  try {
+    if (value) sessionStorage.setItem(`rc_vonly_${transactionId}`, "1")
+    else sessionStorage.removeItem(`rc_vonly_${transactionId}`)
+  } catch {}
+}
+
 function PaymentSuccessContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { isAuthenticated } = useAuth()
   const registration = searchParams.get("registration") || ""
   const transactionId = searchParams.get("transactionId") || ""
+  const formatParam = (searchParams.get("format") || "").trim() as RcFormat | ""
+  // A Virtual RC purchase (cheaper price) only unlocks the mParivahan format, whatever the URL says.
+  const [virtualOnly, setVirtualOnly] = useState(false)
+  const format: RcFormat = virtualOnly
+    ? "mparivahan"
+    : formatParam === "mparivahan" || formatParam === "newstyle"
+      ? formatParam
+      : "card"
   const [downloading, setDownloading] = useState(false)
-  const [downloadType, setDownloadType] = useState<"image" | "pdf" | null>(null)
+  const [downloadType, setDownloadType] = useState<"image" | "pdf" | "mparivahan" | "newstyle" | null>(null)
+  const autoDownloadedRef = useRef(false)
   const [rcLoading, setRcLoading] = useState(false)
   const [rcData, setRcData] = useState<any | null>(null)
   const [rcError, setRcError] = useState<string>("")
   const [fetchKey, setFetchKey] = useState(0)
   const [downloadError, setDownloadError] = useState<string>("")
-  const [resultView, setResultView] = useState<"documents" | "mparivahan">("documents")
   const [apiSteps, setApiSteps] = useState<RcApiStepStatus[] | null>(null)
   const eventSourceRef = useRef<EventSource | null>(null)
+  const busyRetriesRef = useRef(0)
+  const paymentWaitsRef = useRef(0)
+  const refundNotice = isAuthenticated
+    ? "Your payment is safe — if we can't deliver it within 2 hours, the amount is credited back to your wallet automatically."
+    : "Your payment is safe — if we can't deliver it within 2 hours, the full amount will be refunded to your original payment method."
+  const [orderFailed, setOrderFailed] = useState(false)
+  const failureReportedRef = useRef(false)
+  const orderRef = transactionId ? makeOrderRef(transactionId) : ""
+
+  // Final failure: tell the customer, show the WhatsApp support button, and alert the owner once.
+  const giveUp = (message: string, reason: string) => {
+    setRcError(`${message} ${refundNotice}`)
+    setOrderFailed(true)
+    if (failureReportedRef.current || !transactionId) return
+    failureReportedRef.current = true
+    void fetch("/api/orders/failed", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ transactionId, reason }),
+    }).catch(() => {})
+  }
 
   useEffect(() => {
     if (!registration) return
@@ -59,6 +108,7 @@ function PaymentSuccessContent() {
     if (fetchKey === 0) {
       const cached = getSessionRcData(transactionId)
       if (cached) {
+        setVirtualOnly(getSessionVirtualOnly(transactionId))
         setRcData(cached)
         setRcLoading(false)
         setApiSteps(null)
@@ -71,7 +121,7 @@ function PaymentSuccessContent() {
     setApiSteps(["active", "pending"])
 
     eventSourceRef.current?.close()
-    const url = `/api/rc/view/stream?transactionId=${encodeURIComponent(transactionId)}&registration=${encodeURIComponent(registration)}&fresh=1`
+    const url = `/api/rc/view/stream?transactionId=${encodeURIComponent(transactionId)}&registration=${encodeURIComponent(registration)}`
     const source = new EventSource(url)
     eventSourceRef.current = source
 
@@ -107,16 +157,20 @@ function PaymentSuccessContent() {
     source.addEventListener("done", (event) => {
       const payload = JSON.parse((event as MessageEvent).data || "{}")
       const data = payload?.data ?? null
-      if (data) saveSessionRcData(transactionId, data)
+      const vOnly = payload?.virtualOnly === true
+      if (data) {
+        saveSessionRcData(transactionId, data)
+        saveSessionVirtualOnly(transactionId, vOnly)
+      }
+      setVirtualOnly(vOnly)
       setRcData(data)
       setRcLoading(false)
       source.close()
     })
 
-    source.addEventListener("not_found", (event) => {
-      const payload = JSON.parse((event as MessageEvent).data || "{}")
+    source.addEventListener("not_found", () => {
       setRcData(null)
-      setRcError(payload?.error || "RC data not found")
+      giveUp(`Vehicle ${registration} could not be found.`, "vehicle not found after payment")
       setRcLoading(false)
       source.close()
     })
@@ -128,22 +182,36 @@ function PaymentSuccessContent() {
       if (status === 400 || status === 402) setApiSteps(null)
       setRcLoading(false)
       source.close()
-      if (status === 402) {
-        setRcError("Waiting for payment confirmation… retrying automatically.")
-        setTimeout(() => setFetchKey((k) => k + 1), 5000)
-      } else if (status === 503) {
+      if (status === 400 || status === 404) {
+        setRcError(payload?.error || "Invalid transaction")
+      } else if (status === 402) {
+        if (paymentWaitsRef.current < MAX_PAYMENT_WAITS) {
+          paymentWaitsRef.current++
+          setRcError("Waiting for payment confirmation… retrying automatically.")
+          setTimeout(() => setFetchKey((k) => k + 1), 5000)
+        } else {
+          setRcError("Payment confirmation is taking longer than usual. If money was debited, it will be refunded if not confirmed.")
+        }
+      } else if (busyRetriesRef.current < MAX_BUSY_RETRIES) {
+        busyRetriesRef.current++
         setRcError("RC servers are temporarily busy. Your payment is confirmed — retrying automatically.")
         setTimeout(() => setFetchKey((k) => k + 1), 15000)
       } else {
-        setRcError(payload?.error || "RC data not found")
+        giveUp("We couldn't fetch your RC right now.", "RC servers down after payment, retries exhausted")
       }
     })
 
     source.onerror = () => {
       setRcData(null)
-      setRcError("RC data not found")
       setRcLoading(false)
       source.close()
+      if (busyRetriesRef.current < MAX_BUSY_RETRIES) {
+        busyRetriesRef.current++
+        setRcError("Connection interrupted — retrying automatically.")
+        setTimeout(() => setFetchKey((k) => k + 1), 15000)
+      } else {
+        giveUp("We couldn't fetch your RC right now.", "connection to RC service failed after payment")
+      }
     }
 
     return () => {
@@ -277,6 +345,50 @@ function PaymentSuccessContent() {
     setDownloadType(null)
   }
 
+  // mParivahan button: renders the Virtual RC off-screen and saves it straight away as a PNG.
+  const handleDownloadMparivahan = async () => {
+    setDownloading(true)
+    setDownloadType("mparivahan")
+    setDownloadError("")
+
+    try {
+      await downloadVirtualRcPng("rc-virtual-capture", `RC_${registration}_mParivahan.png`)
+    } catch (error) {
+      console.error("Error generating mParivahan image:", error)
+      setDownloadError(error instanceof Error ? error.message : "Failed to generate mParivahan image")
+    }
+
+    setDownloading(false)
+    setDownloadType(null)
+  }
+
+  // New RC Style button: same canvas-ready contract as the mParivahan template.
+  const handleDownloadNewStyle = async () => {
+    setDownloading(true)
+    setDownloadType("newstyle")
+    setDownloadError("")
+
+    try {
+      await downloadVirtualRcPng("rc-newstyle-capture", `RC_${registration}_NewStyle.png`)
+    } catch (error) {
+      console.error("Error generating New RC Style image:", error)
+      setDownloadError(error instanceof Error ? error.message : "Failed to generate image")
+    }
+
+    setDownloading(false)
+    setDownloadType(null)
+  }
+
+  // Deliver the format the user actually chose on the homepage without an extra click.
+  useEffect(() => {
+    if (!rcData || autoDownloadedRef.current) return
+    autoDownloadedRef.current = true
+    if (format === "mparivahan") handleDownloadMparivahan()
+    else if (format === "newstyle") handleDownloadNewStyle()
+    else handleDownloadImage()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rcData, format])
+
   const captureElementCanvas = async (elementId: string, scale = 2) => {
     const element = document.getElementById(elementId)
     if (!element) throw new Error("Capture element not found")
@@ -329,6 +441,24 @@ function PaymentSuccessContent() {
             {rcError && (
               <div className="space-y-2">
                 <div className="text-sm text-destructive">{rcError}</div>
+                {orderFailed && orderRef ? (
+                  <div className="rounded-lg border border-green-200 bg-green-50 p-3 space-y-2">
+                    <div className="text-sm text-green-900">
+                      Our team has been notified. Chat with us on WhatsApp and we&apos;ll sort it out — order ref{" "}
+                      <span className="font-mono">{orderRef}</span>.
+                    </div>
+                    <Button asChild size="sm" className="bg-[#25D366] hover:bg-[#1ebe5b] text-white">
+                      <a
+                        href={supportWhatsAppUrl(orderRef, `My RC order failed. Vehicle: ${registration}`)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <MessageCircle className="h-4 w-4 mr-2" />
+                        Chat with us on WhatsApp
+                      </a>
+                    </Button>
+                  </div>
+                ) : null}
                 {!rcLoading && (
                   <Button size="sm" variant="outline" onClick={() => setFetchKey((k) => k + 1)}>
                     Try Again
@@ -340,33 +470,31 @@ function PaymentSuccessContent() {
             {(rcLoading || apiSteps) && <RcApiProgressChecklist active={rcLoading} steps={apiSteps} className="mt-3" />}
             {rcData && (
               <div className="mt-4 rounded-xl border bg-white p-2 md:p-4 shadow-sm overflow-hidden">
-                {resultView === "mparivahan" ? (
-                  <div className="flex justify-center">
-                    <div className="overflow-x-auto">
-                      <VirtualRcTemplate
-                        data={rcData}
-                        id="rc-virtual-preview-full"
-                        showReturnButton
-                        returnHref="/"
-                        returnLabel="Return to Home"
-                      />
-                    </div>
-                  </div>
+                {format === "mparivahan" ? (
+                  <VirtualRcTemplate data={rcData} id="rc-virtual-preview" />
+                ) : format === "newstyle" ? (
+                  <NewRcStyleTemplate data={rcData} id="rc-newstyle-preview" />
                 ) : (
-                  <>
-                    <RCDocumentPairPreview data={rcData} frontId="rc-front-preview" backId="rc-back-preview" />
-                  </>
+                  <RCDocumentPairPreview data={rcData} frontId="rc-front-preview" backId="rc-back-preview" />
                 )}
               </div>
             )}
           </CardContent>
           <CardFooter className="flex flex-col gap-3">
-            <div className="grid md:grid-cols-4 gap-3 w-full">
+            {virtualOnly && rcData ? (
+              <div className="w-full text-xs text-muted-foreground">
+                This order is for the Virtual RC (mParivahan) format. Chip Card and New Style are separate RC orders.
+              </div>
+            ) : null}
+            <div className={`grid gap-3 w-full ${virtualOnly ? "md:grid-cols-2" : "md:grid-cols-5"}`}>
+              {!virtualOnly ? (
+              <>
               <Button
                 size="lg"
                 onClick={handleDownloadImage}
                 disabled={downloading || !rcData}
-                className="bg-blue-600 hover:bg-blue-700"
+                className={format === "card" ? "bg-blue-600 hover:bg-blue-700" : "bg-transparent"}
+                variant={format === "card" ? "default" : "outline"}
               >
                 {downloading && downloadType === "image" ? (
                   "Generating Image..."
@@ -381,7 +509,8 @@ function PaymentSuccessContent() {
                 size="lg"
                 onClick={handleDownloadPDF}
                 disabled={downloading || !rcData}
-                className="bg-blue-600 hover:bg-blue-700"
+                className={format === "card" ? "bg-blue-600 hover:bg-blue-700" : "bg-transparent"}
+                variant={format === "card" ? "default" : "outline"}
               >
                 {downloading && downloadType === "pdf" ? (
                   "Generating PDF..."
@@ -392,16 +521,44 @@ function PaymentSuccessContent() {
                   </>
                 )}
               </Button>
+              </>
+              ) : null}
               <Button
                 size="lg"
-                variant={resultView === "mparivahan" ? "default" : "outline"}
-                className={resultView === "mparivahan" ? "" : "bg-transparent"}
-                onClick={() => setResultView((prev) => (prev === "mparivahan" ? "documents" : "mparivahan"))}
-                disabled={!rcData}
+                variant={format === "mparivahan" ? "default" : "outline"}
+                className={format === "mparivahan" ? "relative mp-glow" : "relative bg-transparent mp-glow"}
+                onClick={handleDownloadMparivahan}
+                disabled={downloading || !rcData}
               >
-                <Smartphone className="h-4 w-4 mr-2" />
-                {resultView === "mparivahan" ? "Show Documents" : "mParivahan"}
+                {downloading && downloadType === "mparivahan" ? (
+                  "Generating..."
+                ) : (
+                  <>
+                    <Smartphone className="h-4 w-4 mr-2" />
+                    mParivahan
+                  </>
+                )}
+                <NewBadge />
               </Button>
+              {!virtualOnly ? (
+              <Button
+                size="lg"
+                variant={format === "newstyle" ? "default" : "outline"}
+                className="relative bg-transparent"
+                onClick={handleDownloadNewStyle}
+                disabled={downloading || !rcData}
+              >
+                {downloading && downloadType === "newstyle" ? (
+                  "Generating..."
+                ) : (
+                  <>
+                    <Sparkles className="h-4 w-4 mr-2" />
+                    New RC Style
+                  </>
+                )}
+                <NewBadge />
+              </Button>
+              ) : null}
               <Button
                 size="lg"
                 variant="outline"
@@ -414,6 +571,20 @@ function PaymentSuccessContent() {
             </div>
           </CardFooter>
         </Card>
+
+        {rcData && (
+          // Off-screen render of the mParivahan Virtual RC, read by handleDownloadMparivahan.
+          <div aria-hidden="true" className="fixed pointer-events-none" style={{ left: "0px", top: "0px", zIndex: -1, visibility: "hidden" }}>
+            <VirtualRcTemplate data={rcData} id="rc-virtual-capture" />
+          </div>
+        )}
+
+        {rcData && (
+          // Off-screen render of the New RC Style, read by handleDownloadNewStyle.
+          <div aria-hidden="true" className="fixed pointer-events-none" style={{ left: "0px", top: "0px", zIndex: -1, visibility: "hidden" }}>
+            <NewRcStyleTemplate data={rcData} id="rc-newstyle-capture" />
+          </div>
+        )}
 
         {rcData && (
           <div

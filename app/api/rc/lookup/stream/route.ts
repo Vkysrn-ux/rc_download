@@ -2,7 +2,7 @@ import { dbQuery } from "@/lib/server/db"
 import { getCurrentUser } from "@/lib/server/session"
 import { ExternalApiError, lookupRc, normalizeRegistration, storeRcResult, type RcLookupProgressEvent } from "@/lib/server/rc-lookup"
 import { WalletError, chargeWalletForDownload } from "@/lib/server/wallet"
-import { REGISTERED_RC_DOWNLOAD_PRICE_INR } from "@/lib/pricing"
+import { VIRTUAL_RC_DESCRIPTION_TAG, getRcFormatPriceInr, isVirtualRcFormat, rcDownloadDescription } from "@/lib/pricing"
 
 const encoder = new TextEncoder()
 
@@ -29,6 +29,9 @@ export async function GET(req: Request) {
   const reg = url.searchParams.get("registrationNumber")
   const freshParam = (url.searchParams.get("fresh") || "").trim().toLowerCase()
   const bypassCache = freshParam === "1" || freshParam === "true" || freshParam === "yes"
+  const format = (url.searchParams.get("format") || "").trim()
+  const price = getRcFormatPriceInr(format, false)
+  const virtualOnly = isVirtualRcFormat(format)
 
   const stream = new ReadableStream({
     async start(controller) {
@@ -47,7 +50,7 @@ export async function GET(req: Request) {
             [user.id],
           )
           const walletBalance = Number(balances[0]?.wallet_balance ?? 0)
-          if (walletBalance < REGISTERED_RC_DOWNLOAD_PRICE_INR) {
+          if (walletBalance < price) {
             writeEvent(controller, "server_error", { ok: false, error: "Insufficient wallet balance. Please top up via Cashfree.", status: 402 })
             return
           }
@@ -78,10 +81,15 @@ export async function GET(req: Request) {
 
         if (user) {
           try {
-            // Idempotency: reuse an existing completed transaction for this user+registration (within 24h)
-            const existingTxns = await dbQuery<{ id: string }>(
-              "SELECT id FROM transactions WHERE user_id = ? AND registration_number = ? AND type = 'download' AND status = 'completed' AND created_at > DATE_SUB(NOW(), INTERVAL 24 HOUR) ORDER BY created_at DESC LIMIT 1",
-              [user.id, result.registrationNumber],
+            // Idempotency: reuse an existing completed transaction for this user+registration (within 24h),
+            // but only one that covers this format: a cheaper Virtual RC purchase never unlocks Chip Card / New Style.
+            const existingTxns = await dbQuery<{ id: string; description: string | null }>(
+              `SELECT id, description FROM transactions WHERE user_id = ? AND registration_number = ? AND type = 'download' AND status = 'completed'
+                 AND ABS(amount) >= ? ${virtualOnly ? "" : "AND COALESCE(description, '') NOT LIKE ?"}
+                 AND created_at > DATE_SUB(NOW(), INTERVAL 24 HOUR) ORDER BY created_at DESC LIMIT 1`,
+              virtualOnly
+                ? [user.id, result.registrationNumber, price]
+                : [user.id, result.registrationNumber, price, `%${VIRTUAL_RC_DESCRIPTION_TAG}%`],
             )
             if (existingTxns[0]) {
               const balances = await dbQuery<{ wallet_balance: string | number }>(
@@ -92,6 +100,7 @@ export async function GET(req: Request) {
                 ok: true,
                 registrationNumber: result.registrationNumber,
                 transactionId: existingTxns[0].id,
+                virtualOnly: String(existingTxns[0].description || "").includes(VIRTUAL_RC_DESCRIPTION_TAG),
                 walletCharged: false,
                 walletBalance: Number(balances[0]?.wallet_balance ?? 0),
                 data: result.data,
@@ -101,13 +110,14 @@ export async function GET(req: Request) {
               const charged = await chargeWalletForDownload({
                 userId: user.id,
                 registrationNumber: result.registrationNumber,
-                price: REGISTERED_RC_DOWNLOAD_PRICE_INR,
-                description: `Vehicle RC Download - ${result.registrationNumber}`,
+                price,
+                description: rcDownloadDescription(format, result.registrationNumber),
               })
               writeEvent(controller, "done", {
                 ok: true,
                 registrationNumber: result.registrationNumber,
                 transactionId: charged.transactionId,
+                virtualOnly,
                 walletCharged: true,
                 walletBalance: charged.walletBalance,
                 data: result.data,

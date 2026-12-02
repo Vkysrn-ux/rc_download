@@ -7,6 +7,7 @@ import {
   GUEST_PAN_DETAILS_PRICE_INR,
   GUEST_RC_TO_MOBILE_PRICE_INR,
   GUEST_RC_OWNER_HISTORY_PRICE_INR,
+  GUEST_VIRTUAL_RC_PRICE_INR,
 } from "@/lib/pricing"
 
 const SERVICE_LABELS: Record<string, string> = {
@@ -16,8 +17,9 @@ const SERVICE_LABELS: Record<string, string> = {
   owner: "Owner History",
 }
 
-function servicePrice(service: string): number {
-  if (service === "rc") return GUEST_RC_DOWNLOAD_PRICE_INR
+// RC2 orders are stored as service "rc" with style "mparivahan" and get the Virtual RC price.
+function servicePrice(service: string, style?: string | null): number {
+  if (service === "rc") return style === "mparivahan" ? GUEST_VIRTUAL_RC_PRICE_INR : GUEST_RC_DOWNLOAD_PRICE_INR
   if (service === "pan") return GUEST_PAN_DETAILS_PRICE_INR
   if (service === "mobile") return GUEST_RC_TO_MOBILE_PRICE_INR
   if (service === "owner") return GUEST_RC_OWNER_HISTORY_PRICE_INR
@@ -36,15 +38,16 @@ export async function POST(req: Request) {
     query: string
     order_id: string
     status: string
+    style: string | null
   }>(
-    "SELECT id, phone, service, query, order_id, status FROM whatsapp_pending_requests WHERE id = ? LIMIT 1",
+    "SELECT id, phone, service, query, order_id, status, style FROM whatsapp_pending_requests WHERE id = ? LIMIT 1",
     [id],
   )
   const pending = rows[0]
   if (!pending) return NextResponse.json({ ok: false, error: "Request not found" }, { status: 404 })
   if (pending.status !== "pending") return NextResponse.json({ ok: false, error: "Already paid" }, { status: 409 })
 
-  const amount = servicePrice(pending.service)
+  const amount = servicePrice(pending.service, pending.style)
   const orderId = pending.order_id || makeFinvedexOrderId(pending.id)
   const transactionId = crypto.randomUUID()
 
@@ -96,8 +99,9 @@ export async function GET(req: Request) {
     service: string
     query: string
     status: string
+    style: string | null
   }>(
-    "SELECT id, phone, service, query, status FROM whatsapp_pending_requests WHERE id = ? LIMIT 1",
+    "SELECT id, phone, service, query, status, style FROM whatsapp_pending_requests WHERE id = ? LIMIT 1",
     [id],
   )
   const pending = rows[0]
@@ -106,9 +110,9 @@ export async function GET(req: Request) {
   return NextResponse.json({
     ok: true,
     service: pending.service,
-    label: SERVICE_LABELS[pending.service] || pending.service,
+    label: pending.service === "rc" && pending.style === "mparivahan" ? "mParivahan Virtual RC" : SERVICE_LABELS[pending.service] || pending.service,
     query: pending.query,
-    amount: servicePrice(pending.service),
+    amount: servicePrice(pending.service, pending.style),
     status: pending.status,
     phone: pending.phone.slice(-4).padStart(pending.phone.length, "*"),
   })

@@ -1,3 +1,5 @@
+import { settleWebsiteOrder } from "@/lib/server/payment-settle"
+
 export type DownloadTransactionRow = {
   id: string
   user_id: string | null
@@ -10,6 +12,11 @@ export type DownloadTransactionRow = {
   gateway_order_id: string | null
 }
 
+/** A pending gateway payment may already be paid (Finvedex's webhook is unreliable): check and settle it. */
 export async function ensureDownloadTransactionCompleted(txn: DownloadTransactionRow): Promise<DownloadTransactionRow> {
+  if (txn.status !== "pending" || txn.payment_method !== "finvedex") return txn
+  const { status } = await settleWebsiteOrder(txn.id, txn.gateway_order_id)
+  if (status === "completed") return { ...txn, status: "completed" }
+  if (status === "failed") return { ...txn, status: "failed" }
   return txn
 }

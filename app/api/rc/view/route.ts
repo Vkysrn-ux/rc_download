@@ -1,14 +1,13 @@
 import { NextResponse } from "next/server"
-import { lookupRc, storeRcResult, ExternalApiError } from "@/lib/server/rc-lookup"
+import { lookupRcForPaidOrder, storeRcResult, ExternalApiError } from "@/lib/server/rc-lookup"
 import { dbQuery } from "@/lib/server/db"
 import { ensureDownloadTransactionCompleted, type DownloadTransactionRow } from "@/lib/server/download-transaction"
+import { markDelivered } from "@/lib/server/fulfillment"
 
 export async function GET(req: Request) {
   const url = new URL(req.url)
   const transactionId = url.searchParams.get("transactionId") || ""
   if (!transactionId) return NextResponse.json({ ok: false, error: "Missing transactionId" }, { status: 400 })
-  const freshParam = (url.searchParams.get("fresh") || "").trim().toLowerCase()
-  const bypassCache = freshParam === "1" || freshParam === "true" || freshParam === "yes"
 
   const txns = await dbQuery<DownloadTransactionRow>(
     "SELECT id, user_id, type, status, registration_number, amount, payment_method, gateway, gateway_order_id FROM transactions WHERE id = ? LIMIT 1",
@@ -36,10 +35,11 @@ export async function GET(req: Request) {
   }
 
   try {
-    const result = await lookupRc(registrationNumber, { userId: txn.user_id ?? null, bypassCache })
+    const result = await lookupRcForPaidOrder(registrationNumber, { userId: txn.user_id ?? null })
     if (!result) return NextResponse.json({ ok: false, error: "Not found" }, { status: 404 })
 
     await storeRcResult(result.registrationNumber, txn.user_id ?? null, result.data, result.provider, result.providerRef).catch(() => {})
+    await markDelivered(txn.id)
     return NextResponse.json({
       ok: true,
       registrationNumber: result.registrationNumber,

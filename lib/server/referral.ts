@@ -1,5 +1,6 @@
 import crypto from "crypto"
-import { dbQuery } from "@/lib/server/db"
+import type mysql from "mysql2/promise"
+import { dbQuery, dbTransaction } from "@/lib/server/db"
 import { REFERRAL_SIGNUP_BONUS_INR, REFERRAL_REWARD_INR } from "@/lib/pricing"
 
 // Generates a short unique code like "RC-A3X9K2"
@@ -35,7 +36,11 @@ export async function findUserByReferralCode(code: string) {
   return rows[0] ?? null
 }
 
-// Called on successful signup — credits both wallets atomically
+/**
+ * Called on successful signup: credits the new user's welcome bonus and records the referrer's reward as
+ * 'pending'. The referrer is paid by releaseReferralReward() once the friend makes a paid recharge, so
+ * throwaway accounts made with your own link earn nothing.
+ */
 export async function applyReferralReward(newUserId: string): Promise<void> {
   // Get new user + referrer info
   const users = await dbQuery<{
@@ -78,34 +83,13 @@ export async function applyReferralReward(newUserId: string): Promise<void> {
       [REFERRAL_SIGNUP_BONUS_INR, newUserId],
     )
 
-    // Credit referrer reward
-    await dbQuery(
-      "UPDATE users SET wallet_balance = wallet_balance + ? WHERE id = ?",
-      [REFERRAL_REWARD_INR, referrerId],
-    )
-
-    // Log wallet transactions for both
-    const txn1 = crypto.randomUUID()
-    const txn2 = crypto.randomUUID()
     await dbQuery(
       `INSERT INTO transactions (id, user_id, type, amount, status, payment_method, description)
        VALUES (?, ?, 'recharge', ?, 'completed', 'wallet', ?)`,
-      [txn1, newUserId, REFERRAL_SIGNUP_BONUS_INR, "Referral signup bonus"],
-    )
-    await dbQuery(
-      `INSERT INTO transactions (id, user_id, type, amount, status, payment_method, description)
-       VALUES (?, ?, 'recharge', ?, 'completed', 'wallet', ?)`,
-      [txn2, referrerId, REFERRAL_REWARD_INR, `Referral reward — ${newUser.name} joined`],
+      [crypto.randomUUID(), newUserId, REFERRAL_SIGNUP_BONUS_INR, "Referral signup bonus"],
     )
 
-    // Mark reward completed
-    await dbQuery(
-      "UPDATE referral_rewards SET status = 'completed' WHERE id = ?",
-      [rewardId],
-    )
-
-    // Notify referrer via WhatsApp
-    notifyReferrerWhatsApp(referrerId, newUser.name).catch(() => {})
+    notifyReferrerWhatsApp(referrerId, "joined", newUser.name, Number(REFERRAL_REWARD_INR)).catch(() => {})
   } catch (err: any) {
     // If INSERT failed due to duplicate (race), that's fine — already rewarded
     if (err?.code === "ER_DUP_ENTRY") return
@@ -118,7 +102,43 @@ export async function applyReferralReward(newUserId: string): Promise<void> {
   }
 }
 
-async function notifyReferrerWhatsApp(referrerId: string, newUserName: string) {
+/**
+ * Pays the referrer once the referred user's first paid recharge is settled. Claimed atomically
+ * (pending → completed), so repeat recharges or concurrent settlements never pay twice.
+ */
+export async function releaseReferralReward(referredUserId: string): Promise<boolean> {
+  const rows = await dbQuery<{ id: string; referrer_user_id: string; referrer_amount: string | number }>(
+    "SELECT id, referrer_user_id, referrer_amount FROM referral_rewards WHERE referred_user_id = ? AND status = 'pending' LIMIT 1",
+    [referredUserId],
+  )
+  const reward = rows[0]
+  if (!reward) return false
+
+  const amount = Number(reward.referrer_amount)
+  const paid = await dbTransaction(async (conn: mysql.PoolConnection) => {
+    const [claim] = await conn.query(
+      "UPDATE referral_rewards SET status = 'completed' WHERE id = ? AND status = 'pending'",
+      [reward.id],
+    )
+    if ((claim as mysql.ResultSetHeader).affectedRows !== 1) return false
+    const [friendRows] = await conn.query("SELECT name FROM users WHERE id = ?", [referredUserId])
+    const friendName = (friendRows as any[])[0]?.name || "Your friend"
+    await conn.query("UPDATE users SET wallet_balance = wallet_balance + ? WHERE id = ?", [amount, reward.referrer_user_id])
+    await conn.query(
+      `INSERT INTO transactions (id, user_id, type, amount, status, payment_method, description)
+       VALUES (?, ?, 'recharge', ?, 'completed', 'wallet', ?)`,
+      [crypto.randomUUID(), reward.referrer_user_id, amount, `Referral reward — ${friendName} recharged`],
+    )
+    return friendName as string
+  })
+  if (!paid) return false
+
+  console.log(`[referral] paid ₹${amount} to ${reward.referrer_user_id} for ${referredUserId}`)
+  notifyReferrerWhatsApp(reward.referrer_user_id, "paid", paid, amount).catch(() => {})
+  return true
+}
+
+async function notifyReferrerWhatsApp(referrerId: string, event: "joined" | "paid", friendName: string, amount: number) {
   const rows = await dbQuery<{ phone: string | null; wallet_balance: string | number }>(
     "SELECT phone, wallet_balance FROM users WHERE id = ? LIMIT 1",
     [referrerId],
@@ -129,10 +149,11 @@ async function notifyReferrerWhatsApp(referrerId: string, newUserName: string) {
   const { sendText } = await import("@/lib/server/whatsapp/zingchat")
   const balance = Number(referrer.wallet_balance).toFixed(0)
   const phone = referrer.phone.replace(/^\+/, "")
-  await sendText(
-    phone,
-    `🎉 *Referral Reward!*\n\n*${newUserName}* just joined RC Download using your referral link!\n\n₹${REFERRAL_REWARD_INR} has been added to your wallet 💰\nCurrent Balance: *₹${balance}*\n\n_Keep sharing and keep earning!_`,
-  )
+  const text =
+    event === "joined"
+      ? `👋 *${friendName}* just joined VehicleRCDownload.com using your referral link!\n\nYou'll get *₹${amount}* in your wallet as soon as they make their first recharge 💰`
+      : `🎉 *Referral Reward!*\n\n*${friendName}* made their first recharge.\n\n₹${amount} has been added to your wallet 💰\nCurrent Balance: *₹${balance}*\n\n_Keep sharing and keep earning!_`
+  await sendText(phone, text)
 }
 
 // Get referral stats for a user
@@ -143,10 +164,12 @@ export async function getReferralStats(userId: string) {
   )
   const code = referralCode[0]?.referral_code ?? null
 
-  const stats = await dbQuery<{ total: number; total_earned: string }>(
-    `SELECT COUNT(*) as total, COALESCE(SUM(referrer_amount), 0) as total_earned
+  const stats = await dbQuery<{ total: number; total_earned: string; pending: number }>(
+    `SELECT SUM(status = 'completed') as total,
+            COALESCE(SUM(CASE WHEN status = 'completed' THEN referrer_amount ELSE 0 END), 0) as total_earned,
+            SUM(status = 'pending') as pending
      FROM referral_rewards
-     WHERE referrer_user_id = ? AND status = 'completed'`,
+     WHERE referrer_user_id = ?`,
     [userId],
   )
 
@@ -154,5 +177,6 @@ export async function getReferralStats(userId: string) {
     referralCode: code,
     totalReferrals: Number(stats[0]?.total ?? 0),
     totalEarned: Number(stats[0]?.total_earned ?? 0),
+    pendingReferrals: Number(stats[0]?.pending ?? 0),
   }
 }

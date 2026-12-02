@@ -3,7 +3,8 @@
 import type { ComponentType } from "react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
-import { ChevronDown, FileClock, IdCard, Smartphone, Zap } from "lucide-react"
+import { ChevronDown, FileClock, IdCard, MessageCircle, Radio, ShieldCheck, Smartphone, UserPlus } from "lucide-react"
+import { makeOrderRef, supportWhatsAppUrl } from "@/lib/order-ref"
 
 import { cn } from "@/lib/utils"
 import { useAuth } from "@/lib/auth-context"
@@ -13,15 +14,27 @@ import {
   getRcOwnerHistoryPriceInr,
   getRcToMobilePriceInr,
   GUEST_RC_DOWNLOAD_PRICE_INR,
+  INSURANCE_CHECK_PRICE_INR,
+  INSURANCE_PURCHASE_BONUS_INR,
   REGISTERED_RC_DOWNLOAD_PRICE_INR,
+  getRcFormatPriceInr,
 } from "@/lib/pricing"
+import { NewBadge } from "@/components/new-badge"
+import { FastagResultTable } from "@/components/fastag-result-table"
+import { InsuranceCheckPanel } from "@/components/insurance-check-panel"
+import { RcFormatPicker, type RcFormat } from "@/components/rc-format-picker"
+
+// FASTag Status Check launched 2026-09-26; the "New" badge retires itself after 60 days.
+const FASTAG_STATUS_NEW_UNTIL = "2026-11-25"
+// Insurance Check launched 2026-11-19.
+const INSURANCE_CHECK_NEW_UNTIL = "2027-01-18"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 
-type ServiceId = "rc_download" | "pan_details" | "rc_to_mobile" | "rc_owner_history"
+type ServiceId = "pan_details" | "rc_to_mobile" | "rc_owner_history" | "fastag_status" | "insurance_check"
 
 type Service = {
   id: ServiceId
@@ -36,7 +49,7 @@ type ServiceCatalogProps = {
   rcRegistration?: string
   rcResult?: string | null
   onRcRegistrationChange?: (value: string) => void
-  onRcPay?: () => void
+  onRcPay?: (format: RcFormat) => void
 }
 
 function normalizeRegistration(value: string) {
@@ -74,14 +87,6 @@ export default function ServiceCatalog({
   const services = useMemo<Service[]>(
     () => [
       {
-        id: "rc_download",
-        title: "RC Download",
-        subtitle: "Quick one-time download",
-        priceCaption: `₹${rcDisplayPrice} per download`,
-        icon: Zap,
-        iconClassName: "bg-blue-50 text-primary",
-      },
-      {
         id: "pan_details",
         title: "PAN Details",
         subtitle: "Lookup PAN information",
@@ -105,14 +110,31 @@ export default function ServiceCatalog({
         icon: FileClock,
         iconClassName: "bg-purple-50 text-purple-700",
       },
+      {
+        id: "fastag_status",
+        title: "FASTag Status Check",
+        subtitle: "Check tag & toll status",
+        priceCaption: "Free for registered users",
+        icon: Radio,
+        iconClassName: "bg-orange-50 text-orange-700",
+      },
+      {
+        id: "insurance_check",
+        title: "Vehicle Insurance Check & Quote",
+        subtitle: "Insurance status + renewal quote",
+        priceCaption: `₹${INSURANCE_CHECK_PRICE_INR} per check · ₹${INSURANCE_PURCHASE_BONUS_INR} cashback on policy purchase`,
+        icon: ShieldCheck,
+        iconClassName: "bg-teal-50 text-teal-700",
+      },
     ],
     [rcDisplayPrice, panDisplayPrice, rcToMobileDisplayPrice, ownerHistoryDisplayPrice],
   )
 
-  const [openServiceId, setOpenServiceId] = useState<ServiceId | null>("rc_download")
+  const [openServiceId, setOpenServiceId] = useState<ServiceId | null>(null)
 
   const [rcRegistrationInternal, setRcRegistrationInternal] = useState("")
   const [rcResultInternal, setRcResultInternal] = useState<string | null>(null)
+  const [rcFormat, setRcFormat] = useState<RcFormat | null>(null)
 
   const [rcToMobileRegistration, setRcToMobileRegistration] = useState("")
   const [rcToMobileLoading, setRcToMobileLoading] = useState(false)
@@ -132,6 +154,14 @@ export default function ServiceCatalog({
   const [ownerHistoryData, setOwnerHistoryData] = useState<any | null>(null)
   const [ownerHistoryFetchedReg, setOwnerHistoryFetchedReg] = useState("")
   const ownerHistoryAutoStartedRef = useRef(false)
+  const [fastagRegistration, setFastagRegistration] = useState("")
+  const [fastagLoading, setFastagLoading] = useState(false)
+  const [fastagError, setFastagError] = useState("")
+  const [fastagData, setFastagData] = useState<any | null>(null)
+  const [fastagFetchedReg, setFastagFetchedReg] = useState("")
+  const fastagAutoStartedRef = useRef(false)
+  // A paid guest lookup that failed: the owner is alerted server-side; the customer gets a WhatsApp support link.
+  const [paidFailure, setPaidFailure] = useState<{ service: ServiceId; ref: string; query: string } | null>(null)
 
   const rcRegistration = rcRegistrationProp ?? rcRegistrationInternal
   const rcResult = rcResultProp ?? rcResultInternal
@@ -177,6 +207,15 @@ export default function ServiceCatalog({
     ownerHistoryAutoStartedRef.current = false
   }
 
+  const resetFastagCard = () => {
+    setFastagRegistration("")
+    setFastagLoading(false)
+    setFastagError("")
+    setFastagData(null)
+    setFastagFetchedReg("")
+    fastagAutoStartedRef.current = false
+  }
+
 
   const fetchRcToMobile = async (opts?: { transactionId?: string; reg?: string }) => {
     const reg = normalizeRegistration(opts?.reg ?? rcToMobileRegistration)
@@ -197,6 +236,7 @@ export default function ServiceCatalog({
       setRcToMobileRegistration(reg)
     } catch (e: any) {
       setRcToMobileError(e?.message || "RC-to-mobile lookup failed")
+      if (opts?.transactionId) setPaidFailure({ service: "rc_to_mobile", ref: makeOrderRef(opts.transactionId), query: reg })
     } finally {
       setRcToMobileLoading(false)
     }
@@ -221,6 +261,7 @@ export default function ServiceCatalog({
       setPanNumber(pan)
     } catch (e: any) {
       setPanError(e?.message || "PAN lookup failed")
+      if (opts?.transactionId) setPaidFailure({ service: "pan_details", ref: makeOrderRef(opts.transactionId), query: pan })
     } finally {
       setPanLoading(false)
     }
@@ -245,8 +286,29 @@ export default function ServiceCatalog({
       setOwnerHistoryRegistration(reg)
     } catch (e: any) {
       setOwnerHistoryError(e?.message || "Owner history lookup failed")
+      if (opts?.transactionId) setPaidFailure({ service: "rc_owner_history", ref: makeOrderRef(opts.transactionId), query: reg })
     } finally {
       setOwnerHistoryLoading(false)
+    }
+  }
+
+  const fetchFastagStatus = async (opts?: { reg?: string }) => {
+    const reg = normalizeRegistration(opts?.reg ?? fastagRegistration)
+    if (!reg || fastagLoading) return
+    setFastagError("")
+    setFastagData(null)
+    setFastagLoading(true)
+    try {
+      const res = await fetch(`/api/fastag/status?registrationNumber=${encodeURIComponent(reg)}`, { method: "GET" })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json?.ok) throw new Error(json?.error || "FASTag status lookup failed")
+      setFastagData(json?.data ?? null)
+      setFastagFetchedReg(reg)
+      setFastagRegistration(reg)
+    } catch (e: any) {
+      setFastagError(e?.message || "FASTag status lookup failed")
+    } finally {
+      setFastagLoading(false)
     }
   }
 
@@ -312,93 +374,48 @@ export default function ServiceCatalog({
       const normalized = normalizeRegistration(registration)
       setOwnerHistoryRegistration(normalized)
       setTimeout(() => void fetchOwnerHistory({ transactionId, reg: normalized }), 0)
+      return
     }
   }, [])
 
   const handleRcPrimaryAction = () => {
-    if (isAuthenticated) {
-      const registration = normalizeRegistration(rcRegistration)
-      if (!registration) return
-      router.push(`/download?registrationNumber=${encodeURIComponent(registration)}`)
-      return
-    }
-
-    if (onRcPay) {
-      onRcPay()
-      return
-    }
-
     const registration = normalizeRegistration(rcRegistration)
-    if (!registration) return
-    router.push(`/payment/confirm?registration=${encodeURIComponent(registration)}&source=upi&guest=true`)
+    if (!registration || !rcFormat) return
+    if (!isAuthenticated && onRcPay) {
+      onRcPay(rcFormat)
+      return
+    }
+
+    // Guests too: /download checks the RC can be fetched before any payment is taken.
+    router.push(
+      `/download?registrationNumber=${encodeURIComponent(registration)}&format=${encodeURIComponent(rcFormat)}&autostart=1`,
+    )
+  }
+
+  const renderPaidFailure = (serviceId: ServiceId) => {
+    if (paidFailure?.service !== serviceId) return null
+    const label = services.find((s) => s.id === serviceId)?.title || "order"
+    return (
+      <div className="rounded-lg border border-green-200 bg-green-50 p-3 space-y-2">
+        <div className="text-sm text-green-900">
+          Your payment is safe — our team has been notified. If we can&apos;t deliver it, the full amount will be refunded.
+          Order ref <span className="font-mono">{paidFailure.ref}</span>.
+        </div>
+        <Button asChild size="sm" className="bg-[#25D366] hover:bg-[#1ebe5b] text-white">
+          <a
+            href={supportWhatsAppUrl(paidFailure.ref, `My ${label} order failed: ${paidFailure.query}`)}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <MessageCircle className="h-4 w-4 mr-2" />
+            Chat with us on WhatsApp
+          </a>
+        </Button>
+      </div>
+    )
   }
 
   const renderExpandedContent = (serviceId: ServiceId) => {
-    if (serviceId === "rc_download") {
-      return (
-        <div className="px-4 pb-4">
-          <div className="flex items-center justify-between gap-4 pt-2">
-            <div className="text-sm text-muted-foreground">Instant RC Download</div>
-            <div className="text-3xl font-bold">{rcDisplayPriceText}</div>
-          </div>
-          <div className="text-xs text-muted-foreground -mt-1">per download</div>
-
-          <div className="mt-4 space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="rc-vrn" className="text-xs font-semibold uppercase tracking-wide">
-                Vehicle Registration Number
-              </Label>
-              <Input
-                id="rc-vrn"
-                placeholder="MH12AB1234"
-                value={rcRegistration}
-                onChange={(e) => {
-                  const nextValue = e.target.value.toUpperCase()
-                  if (onRcRegistrationChange) onRcRegistrationChange(nextValue)
-                  else setRcRegistrationInternal(nextValue)
-                }}
-                className="h-11 font-mono tracking-widest"
-                autoComplete="off"
-              />
-            </div>
-
-            <Button className="w-full h-11" disabled={!normalizeRegistration(rcRegistration)} onClick={handleRcPrimaryAction}>
-              {isAuthenticated ? "Continue" : `Pay ${rcDisplayPriceText}`}
-            </Button>
-
-            {!isAuthenticated && (
-              <Button variant="outline" className="w-full h-11" onClick={() => router.push("/login")}>
-                Login & Pay {rcRegisteredPriceText}
-              </Button>
-            )}
-
-            {rcResult ? (
-              <div className="text-sm text-muted-foreground">
-                {rcResult.startsWith("PAY_SUCCESS::") ? (
-                  (() => {
-                    const [, registration, transactionId] = rcResult.split("::")
-                    return (
-                      <div>
-                        Payment confirmed.{" "}
-                        <a
-                          href={`/payment/success?registration=${encodeURIComponent(registration)}&transactionId=${encodeURIComponent(transactionId)}`}
-                          className="text-primary underline"
-                        >
-                          Open download
-                        </a>
-                      </div>
-                    )
-                  })()
-                ) : (
-                  rcResult
-                )}
-              </div>
-            ) : null}
-          </div>
-        </div>
-      )
-    }
-
     if (serviceId === "pan_details") {
       return (
         <div className="px-4 pb-4">
@@ -428,6 +445,7 @@ export default function ServiceCatalog({
             </div>
 
             {panError ? <div className="text-sm text-destructive">{panError}</div> : null}
+            {renderPaidFailure("pan_details")}
 
             {panData ? (
               <Button className="w-full h-11" variant="outline" onClick={resetPanCard}>
@@ -659,6 +677,7 @@ export default function ServiceCatalog({
             </div>
 
             {rcToMobileError ? <div className="text-sm text-destructive">{rcToMobileError}</div> : null}
+            {renderPaidFailure("rc_to_mobile")}
 
             {rcToMobileData ? (
               <Button className="w-full h-11" variant="outline" onClick={resetRcToMobileCard}>
@@ -776,6 +795,7 @@ export default function ServiceCatalog({
             </div>
 
             {ownerHistoryError ? <div className="text-sm text-destructive">{ownerHistoryError}</div> : null}
+            {renderPaidFailure("rc_owner_history")}
 
             {ownerHistoryData ? (
               <Button className="w-full h-11" variant="outline" onClick={resetOwnerHistoryCard}>
@@ -854,6 +874,84 @@ export default function ServiceCatalog({
       )
     }
 
+    if (serviceId === "fastag_status") {
+      return (
+        <div className="px-4 pb-4">
+          <div className="flex items-center justify-between gap-4 pt-2">
+            <div className="text-sm text-muted-foreground">FASTag Status Check</div>
+            <div className="text-2xl font-bold text-emerald-700">Free</div>
+          </div>
+          <div className="text-xs text-muted-foreground -mt-1">for registered users</div>
+
+          {!isAuthenticated ? (
+            <div className="mt-4 rounded-lg border bg-muted/20 p-4 text-center space-y-3">
+              <UserPlus className="h-6 w-6 mx-auto text-muted-foreground" />
+              <div className="text-sm">
+                FASTag Status Check is free, but only for registered users. Create a free account to use it.
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Button className="w-full h-11" onClick={() => router.push("/signup")}>
+                  Register — it&apos;s free
+                </Button>
+                <Button variant="outline" className="w-full h-11 bg-transparent" onClick={() => router.push("/login")}>
+                  Login
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-4 space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="fastag-vrn" className="text-xs font-semibold uppercase tracking-wide">
+                  Vehicle Registration Number
+                </Label>
+                <Input
+                  id="fastag-vrn"
+                  placeholder="MH12AB1234"
+                  value={fastagRegistration}
+                  onChange={(e) => {
+                    if (fastagData) return
+                    setFastagRegistration(e.target.value.toUpperCase())
+                  }}
+                  className="h-11 font-mono tracking-widest"
+                  autoComplete="off"
+                  disabled={fastagLoading || Boolean(fastagData)}
+                />
+              </div>
+
+              {fastagError ? <div className="text-sm text-destructive">{fastagError}</div> : null}
+
+              {fastagData ? (
+                <Button className="w-full h-11" variant="outline" onClick={resetFastagCard}>
+                  Clear
+                </Button>
+              ) : (
+                <Button
+                  className="w-full h-11"
+                  disabled={
+                    !normalizeRegistration(fastagRegistration) ||
+                    fastagLoading ||
+                    (Boolean(fastagFetchedReg) && fastagFetchedReg === normalizeRegistration(fastagRegistration))
+                  }
+                  onClick={() => void fetchFastagStatus()}
+                >
+                  {fastagLoading ? "Checking..." : "Check FASTag Status"}
+                </Button>
+              )}
+
+              {fastagData ? (
+                <div className="space-y-2">
+                  <div className="text-sm font-semibold">Result</div>
+                  <FastagResultTable rows={Array.isArray(fastagData) ? fastagData : [fastagData]} />
+                </div>
+              ) : null}
+            </div>
+          )}
+        </div>
+      )
+    }
+
+    if (serviceId === "insurance_check") return <InsuranceCheckPanel />
+
     return (
       <div className="px-4 pb-4">
         <div className="flex items-center justify-between gap-4 pt-2">
@@ -865,7 +963,24 @@ export default function ServiceCatalog({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
+      <RcFormatPicker
+        registration={rcRegistration}
+        onRegistrationChange={(value) => {
+          if (onRcRegistrationChange) onRcRegistrationChange(value)
+          else setRcRegistrationInternal(value)
+        }}
+        format={rcFormat}
+        onFormatChange={setRcFormat}
+        onSubmit={handleRcPrimaryAction}
+        submitLabel={isAuthenticated ? "Continue" : `Pay ${formatPrice(getRcFormatPriceInr(rcFormat, true))}`}
+        prices={{
+          card: rcDisplayPrice,
+          mparivahan: getRcFormatPriceInr("mparivahan", !isAuthenticated),
+          newstyle: rcDisplayPrice,
+        }}
+      />
+
       <div className="grid gap-4 lg:grid-cols-2">
         {services.map((service) => {
           const isOpen = service.id === openServiceId
@@ -889,8 +1004,10 @@ export default function ServiceCatalog({
                     aria-expanded={isOpen}
                   >
                     <div className="px-4 py-4 flex items-center gap-3">
-                      <div className={cn("p-2 rounded-lg shrink-0", service.iconClassName)}>
+                      <div className={cn("relative p-2 rounded-lg shrink-0", service.iconClassName)}>
                         <Icon className="h-5 w-5" />
+                        {service.id === "fastag_status" ? <NewBadge until={FASTAG_STATUS_NEW_UNTIL} /> : null}
+                        {service.id === "insurance_check" ? <NewBadge until={INSURANCE_CHECK_NEW_UNTIL} /> : null}
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-start justify-between gap-3">

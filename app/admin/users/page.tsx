@@ -23,6 +23,7 @@ import {
   CheckCircle,
   XCircle,
   Clock,
+  KeyRound,
 } from "lucide-react"
 
 interface AdminUser {
@@ -148,6 +149,27 @@ export default function AdminUsersPage() {
       body: JSON.stringify({ isActive: next }),
     })
     if (res.ok) setUsers((prev) => prev.map((x) => x.id === u.id ? { ...x, isActive: next } : x))
+  }
+
+  const resetPassword = async (u: AdminUser) => {
+    const suggested = `Rc${Math.floor(100000 + Math.random() * 900000)}`
+    const password = window.prompt(`New password for ${u.name} (${u.phone || u.email}). Minimum 6 characters:`, suggested)
+    if (password === null) return
+    if (password.trim().length < 6) {
+      window.alert("Password must be at least 6 characters.")
+      return
+    }
+    const res = await fetch(`/api/admin/users/${encodeURIComponent(u.id)}/password`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: password.trim() }),
+    })
+    const json = await res.json().catch(() => ({}))
+    window.alert(
+      res.ok
+        ? `Password updated for ${u.name}.\n\nNew password: ${password.trim()}\nThey can log in with ${u.phone || u.email}.`
+        : json?.error || "Failed to update password",
+    )
   }
 
   const filtered = users.filter((u) => {
@@ -312,6 +334,17 @@ export default function AdminUsersPage() {
                           >
                             Add ₹
                           </Button>
+                          {u.role !== "admin" && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-xs px-2"
+                              onClick={() => void resetPassword(u)}
+                            >
+                              <KeyRound className="h-3 w-3 mr-1" />
+                              Password
+                            </Button>
+                          )}
                           {u.role !== "admin" && (
                             <Button
                               variant={u.isActive ? "destructive" : "default"}

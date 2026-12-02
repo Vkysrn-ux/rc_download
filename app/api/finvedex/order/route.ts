@@ -4,7 +4,8 @@ import crypto from "crypto"
 import { dbQuery } from "@/lib/server/db"
 import { getCurrentUser } from "@/lib/server/session"
 import { createFinvedexOrder, makeFinvedexOrderId } from "@/lib/server/finvedex"
-import { getPanDetailsPriceInr, getRcDownloadPriceInr, getRcOwnerHistoryPriceInr, getRcToMobilePriceInr } from "@/lib/pricing"
+import { getPanDetailsPriceInr, getRcFormatPriceInr, getRcOwnerHistoryPriceInr, getRcToMobilePriceInr, rcDownloadDescription } from "@/lib/pricing"
+import { ExternalApiError, lookupRcForPaidOrder, storeRcResult } from "@/lib/server/rc-lookup"
 
 const CreateOrderSchema = z.discriminatedUnion("purpose", [
   z.object({
@@ -12,6 +13,7 @@ const CreateOrderSchema = z.discriminatedUnion("purpose", [
     registrationNumber: z.string().min(4).max(32),
     customerPhone: z.string().max(30),
     guest: z.boolean().optional(),
+    format: z.string().max(20).optional(),
   }),
   z.object({
     purpose: z.literal("pan_details"),
@@ -90,9 +92,28 @@ export async function POST(req: Request) {
   }
 
   if (parsed.data.purpose === "download") {
-    amountRupees = getRcDownloadPriceInr(isGuest)
+    amountRupees = getRcFormatPriceInr(parsed.data.format, isGuest)
     registrationNumber = normalizeRegistration(parsed.data.registrationNumber)
-    description = `Vehicle RC Download - ${registrationNumber} - ${phone}`
+    description = rcDownloadDescription(parsed.data.format, `${registrationNumber} - ${phone}`)
+
+    // Never take money for an RC we can't deliver. Usually instant: the pre-payment lookup is cached.
+    try {
+      const precheck = await lookupRcForPaidOrder(registrationNumber)
+      if (!precheck) {
+        return NextResponse.json({ ok: false, error: "Vehicle registration not found. Please check the number." }, { status: 404 })
+      }
+      if (precheck.provider !== "cache") {
+        await storeRcResult(precheck.registrationNumber, null, precheck.data, precheck.provider, precheck.providerRef).catch(() => {})
+      }
+    } catch (e: any) {
+      if (e instanceof ExternalApiError && e.status === 404) {
+        return NextResponse.json({ ok: false, error: "Vehicle registration not found. Please check the number." }, { status: 404 })
+      }
+      return NextResponse.json(
+        { ok: false, error: "RC servers are busy right now, so no payment was taken. Please try again in a few minutes." },
+        { status: 503 },
+      )
+    }
   } else if (parsed.data.purpose === "pan_details") {
     amountRupees = getPanDetailsPriceInr(isGuest)
     registrationNumber = normalizeRegistration(parsed.data.panNumber)
@@ -118,7 +139,11 @@ export async function POST(req: Request) {
     ? ""
     : `&registration=${encodeURIComponent(registrationNumber || "")}`
 
-  const redirectUrl = `${appBaseUrl}/payment/finvedex/return?transactionId=${encodeURIComponent(transactionId)}&purpose=${encodeURIComponent(purposeParam)}${refParam}`
+  const formatParam = parsed.data.purpose === "download" && parsed.data.format
+    ? `&format=${encodeURIComponent(parsed.data.format)}`
+    : ""
+
+  const redirectUrl = `${appBaseUrl}/payment/finvedex/return?transactionId=${encodeURIComponent(transactionId)}&purpose=${encodeURIComponent(purposeParam)}${refParam}${formatParam}`
 
   let paymentUrl = ""
   try {

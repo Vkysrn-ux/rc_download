@@ -62,6 +62,13 @@ function DownloadPageContent() {
   const [apiSteps, setApiSteps] = useState<RcApiStepStatus[] | null>(null)
   const eventSourceRef = useRef<EventSource | null>(null)
   const autoStartedRef = useRef(false)
+  const [format, setFormatState] = useState("")
+  // The autostart lookup runs before the next render, so it reads the format from a ref, not stale state.
+  const formatRef = useRef("")
+  const setFormat = (value: string) => {
+    formatRef.current = value
+    setFormatState(value)
+  }
 
   useEffect(() => {
     return () => {
@@ -81,7 +88,9 @@ function DownloadPageContent() {
     setRegistrationNumber(regNumber)
 
     eventSourceRef.current?.close()
-    const source = new EventSource(`/api/rc/lookup/stream?registrationNumber=${encodeURIComponent(regNumber)}&fresh=1`)
+    const chosenFormat = formatRef.current || format
+    const formatParam = chosenFormat ? `&format=${encodeURIComponent(chosenFormat)}` : ""
+    const source = new EventSource(`/api/rc/lookup/stream?registrationNumber=${encodeURIComponent(regNumber)}&fresh=1${formatParam}`)
     eventSourceRef.current = source
 
     const markActive = (stepIndex: number) => {
@@ -118,23 +127,25 @@ function DownloadPageContent() {
       source.close()
       setLoading(false)
 
+      const formatQs = formatParam
+
       // Wallet users are charged server-side only after a successful lookup (and before any RC data is returned).
       if (payload?.transactionId) {
         saveSessionTransaction(regNumber, String(payload.transactionId))
         setConfirming(true)
         router.push(
-          `/payment/success?registration=${encodeURIComponent(regNumber)}&transactionId=${encodeURIComponent(String(payload.transactionId))}`,
+          `/payment/success?registration=${encodeURIComponent(regNumber)}&transactionId=${encodeURIComponent(String(payload.transactionId))}${formatQs}`,
         )
         return
       }
 
       if (isAuthenticated) {
-        router.push(`/payment/confirm?registration=${encodeURIComponent(regNumber)}&source=upi`)
+        router.push(`/payment/confirm?registration=${encodeURIComponent(regNumber)}&source=upi${formatQs}`)
         return
       }
 
       saveSessionGuestLookup(regNumber)
-      router.push(`/payment/confirm?registration=${encodeURIComponent(regNumber)}&source=upi&guest=true`)
+      router.push(`/payment/confirm?registration=${encodeURIComponent(regNumber)}&source=upi&guest=true${formatQs}`)
     })
 
     source.addEventListener("not_found", (event) => {
@@ -161,15 +172,16 @@ function DownloadPageContent() {
   const handleSearch = () => {
     const reg = normalizeRegistration(registrationNumber)
     if (!reg) return
-    // Registered: reuse existing session transaction
+    const formatQs = format ? `&format=${encodeURIComponent(format)}` : ""
+    // Registered: reuse existing session transaction (the success page enforces a Virtual-RC-only purchase)
     const existingTxId = getSessionTransaction(reg)
     if (existingTxId) {
-      router.push(`/payment/success?registration=${encodeURIComponent(reg)}&transactionId=${encodeURIComponent(existingTxId)}`)
+      router.push(`/payment/success?registration=${encodeURIComponent(reg)}&transactionId=${encodeURIComponent(existingTxId)}${formatQs}`)
       return
     }
     // Guest: already did lookup, skip to payment
     if (!isAuthenticated && getSessionGuestLookup(reg)) {
-      router.push(`/payment/confirm?registration=${encodeURIComponent(reg)}&source=upi&guest=true`)
+      router.push(`/payment/confirm?registration=${encodeURIComponent(reg)}&source=upi&guest=true${formatQs}`)
       return
     }
     startLookup(reg)
@@ -182,6 +194,9 @@ function DownloadPageContent() {
     if (!normalized) return
 
     setRegistrationNumber(normalized)
+
+    const formatParam = (searchParams.get("format") || "").trim()
+    if (formatParam) setFormat(formatParam)
 
     const autostartValue = (searchParams.get("autostart") || "").trim().toLowerCase()
     const autostart = autostartValue === "1" || autostartValue === "true" || autostartValue === "yes"

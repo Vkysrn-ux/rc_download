@@ -9,6 +9,9 @@ import { ExternalApiError } from "@/lib/server/rc-lookup"
 import { WalletError, chargeWalletForDownload } from "@/lib/server/wallet"
 import { getPanDetailsPriceInr, REGISTERED_PAN_DETAILS_PRICE_INR } from "@/lib/pricing"
 import { checkFinvedexOrderStatus, makeFinvedexOrderId } from "@/lib/server/finvedex"
+import { markDelivered } from "@/lib/server/fulfillment"
+import { settleWebsiteOrder } from "@/lib/server/payment-settle"
+import { alertOrderFailure } from "@/lib/server/order-alerts"
 
 const LookupSchema = z.object({
   panNumber: z.string().min(5).max(32),
@@ -221,7 +224,7 @@ async function verifyGuestPayment(transactionId: string, panNumber: string) {
     type: "recharge" | "download"
     amount: string | number
     status: "pending" | "completed" | "failed"
-    payment_method: "wallet" | "upi" | "razorpay" | "cashfree" | null
+    payment_method: "wallet" | "upi" | "razorpay" | "cashfree" | "finvedex" | null
     registration_number: string | null
   }>(
     "SELECT id, user_id, type, amount, status, payment_method, registration_number FROM transactions WHERE id = ? LIMIT 1",
@@ -237,6 +240,10 @@ async function verifyGuestPayment(transactionId: string, panNumber: string) {
   if (txn.type !== "download") throw new ExternalApiError(403, "Invalid transaction")
   const guestMethods = ["cashfree", "finvedex", "razorpay", "upi"]
   if (!guestMethods.includes(txn.payment_method || "")) throw new ExternalApiError(403, "Invalid transaction")
+  // Finvedex's webhook is unreliable: a "pending" payment may already be paid.
+  if (txn.status === "pending" && txn.payment_method === "finvedex") {
+    if ((await settleWebsiteOrder(txn.id)).status === "completed") txn.status = "completed"
+  }
   if (txn.status !== "completed") throw new ExternalApiError(402, "Payment not completed")
 
   const expected = getPanDetailsPriceInr(true)
@@ -260,7 +267,11 @@ async function handleRequest(args: { panNumberRaw: string; name?: string | null;
     if (!txnId) return NextResponse.json({ ok: false, error: "Payment required" }, { status: 402 })
     await verifyGuestPayment(txnId, panNumber)
 
-    const data = await fetchPanDetails(panNumber, nameForApi)
+    const data = await fetchPanDetails(panNumber, nameForApi).catch(async (err) => {
+      await alertOrderFailure(txnId, `Website: PAN lookup failed after payment (${String(err?.message).slice(0, 100)})`)
+      throw err
+    })
+    await markDelivered(txnId)
     return NextResponse.json({ ok: true, panNumber, walletCharged: false, data })
   }
 

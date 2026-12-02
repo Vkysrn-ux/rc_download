@@ -2,6 +2,9 @@
 
 import type React from "react"
 import { createContext, useContext, useState, useEffect } from "react"
+import { usePathname } from "next/navigation"
+
+const PUBLIC_PATHS = new Set(["/", "/services", "/terms", "/privacy", "/helpdesk"])
 
 interface User {
   id: string
@@ -78,6 +81,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser((prev) => (prev ? { ...prev, walletBalance: amount } : prev))
   }
 
+  // Public, search-indexed pages render right away (logged-out view first) so search engines and slow
+  // connections see real content. Other pages still wait for the session check, since they redirect
+  // to /login when isAuthenticated is false.
+  const pathname = usePathname()
+  const gated = initializing && !PUBLIC_PATHS.has(pathname ?? "")
+
   return (
     <AuthContext.Provider
       value={{
@@ -90,7 +99,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         updateWalletBalance,
       }}
     >
-      {initializing ? null : children}
+      {gated ? null : children}
     </AuthContext.Provider>
   )
 }

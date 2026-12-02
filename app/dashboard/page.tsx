@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { ChevronDown, Copy, FileClock, FileImage, FileText, Gift, IdCard, LogOut, MessageCircle, Plus, Search, Smartphone, Wallet, WalletCards, Zap } from "lucide-react"
+import { ChevronDown, Copy, FileClock, FileImage, FileText, Gift, IdCard, LogOut, MessageCircle, Plus, Radio, Search, ShieldCheck, Smartphone, Sparkles, Wallet, WalletCards, Zap } from "lucide-react"
 
 
 import { useAuth } from "@/lib/auth-context"
@@ -11,8 +11,13 @@ import { formatInr } from "@/lib/format"
 import {
   REGISTERED_PAN_DETAILS_PRICE_INR,
   REGISTERED_RC_DOWNLOAD_PRICE_INR,
+  REGISTERED_VIRTUAL_RC_PRICE_INR,
   REGISTERED_RC_OWNER_HISTORY_PRICE_INR,
   REGISTERED_RC_TO_MOBILE_PRICE_INR,
+  REFERRAL_REWARD_INR,
+  REFERRAL_SIGNUP_BONUS_INR,
+  INSURANCE_CHECK_PRICE_INR,
+  INSURANCE_PURCHASE_BONUS_INR,
 } from "@/lib/pricing"
 import { cn } from "@/lib/utils"
 import { canvasToPdfImage, getClientPdfSettings } from "@/lib/pdf-client"
@@ -27,8 +32,16 @@ const RCDocumentPairPreview = dynamic(
   { ssr: false },
 )
 const VirtualRcTemplate = dynamic(() => import("@/components/virtual-rc"), { ssr: false })
+import { downloadVirtualRcPng } from "@/lib/download-virtual-rc"
+import { NewBadge } from "@/components/new-badge"
+import { FastagResultTable } from "@/components/fastag-result-table"
+import { InsuranceCheckPanel } from "@/components/insurance-check-panel"
 import { RcApiProgressChecklist, type RcApiStepStatus } from "@/components/rc-api-progress-checklist"
 import ServiceCatalog from "@/components/service-catalog"
+import ReferralBanner, { referralShareText } from "@/components/referral-banner"
+import ReferralMarquee from "@/components/referral-marquee"
+import { RcFormatPicker, type RcFormat } from "@/components/rc-format-picker"
+const NewRcStyleTemplate = dynamic(() => import("@/components/rc-new-style"), { ssr: false })
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -42,7 +55,13 @@ function normalizeRegistration(value: string) {
 
 const PDF_COMBINED_WIDTH_MM = 320
 
-type DashboardServiceId = "rc_download" | "pan_details" | "rc_to_mobile" | "rc_owner_history"
+type DashboardServiceId = "rc_download" | "pan_details" | "rc_to_mobile" | "rc_owner_history" | "fastag_status" | "insurance_check"
+
+// Insurance Check launched 2026-11-19.
+const INSURANCE_CHECK_NEW_UNTIL = "2027-01-18"
+
+// FASTag Status Check launched 2026-09-26; the "New" badge retires itself after 60 days.
+const FASTAG_STATUS_NEW_UNTIL = "2026-11-25"
 
 export default function DashboardPage() {
   const router = useRouter()
@@ -62,9 +81,12 @@ export default function DashboardPage() {
   const [apiSteps, setApiSteps] = useState<RcApiStepStatus[] | null>(null)
   const [rcData, setRcData] = useState<any | null>(null)
   const [downloading, setDownloading] = useState(false)
-  const [downloadType, setDownloadType] = useState<"png" | "pdf" | null>(null)
+  const [downloadType, setDownloadType] = useState<"png" | "pdf" | "mparivahan" | "newstyle" | null>(null)
+  const [dashboardFormat, setDashboardFormat] = useState<RcFormat | null>(null)
+  // Set when the wallet paid the cheaper Virtual RC price: only the mParivahan download is offered.
+  const [virtualOnly, setVirtualOnly] = useState(false)
+  const autoDownloadedRef = useRef(false)
   const [downloadFileError, setDownloadFileError] = useState("")
-  const [resultView, setResultView] = useState<"documents" | "mparivahan">("documents")
   // --- sessionStorage cache helpers (persist across SPA navigation, clear on refresh) ---
   const isRefresh = useRef(true)
   useEffect(() => {
@@ -115,6 +137,11 @@ export default function DashboardPage() {
   const [ownerHistoryError, setOwnerHistoryError] = useState("")
   const [ownerHistoryData, setOwnerHistoryData] = useState<any | null>(null)
   const [ownerHistoryFetchedReg, setOwnerHistoryFetchedReg] = useState("")
+  const [fastagLookup, setFastagLookup] = useState("")
+  const [fastagLoading, setFastagLoading] = useState(false)
+  const [fastagError, setFastagError] = useState("")
+  const [fastagData, setFastagData] = useState<any | null>(null)
+  const [fastagFetchedReg, setFastagFetchedReg] = useState("")
 
   const [referralStats, setReferralStats] = useState<{
     referralCode: string | null
@@ -133,6 +160,8 @@ export default function DashboardPage() {
     if (cachedRcMobile) { setRcToMobileData(cachedRcMobile); setRcToMobileFetchedReg(readCache("dash_rcToMobileFetchedReg") || "") }
     const cachedOwner = readCache("dash_ownerHistoryData")
     if (cachedOwner) { setOwnerHistoryData(cachedOwner); setOwnerHistoryFetchedReg(readCache("dash_ownerHistoryFetchedReg") || "") }
+    const cachedFastag = readCache("dash_fastagData")
+    if (cachedFastag) { setFastagData(cachedFastag); setFastagFetchedReg(readCache("dash_fastagFetchedReg") || "") }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   useEffect(() => {
@@ -155,7 +184,9 @@ export default function DashboardPage() {
     setFetchingRc(false)
     setDownloading(false)
     setDownloadType(null)
-    setResultView("documents")
+    setDashboardFormat(null)
+    setVirtualOnly(false)
+    autoDownloadedRef.current = false
   }
 
   const resetOwnerHistoryCard = () => {
@@ -166,6 +197,16 @@ export default function DashboardPage() {
     setOwnerHistoryLoading(false)
     writeCache("dash_ownerHistoryData", null)
     writeCache("dash_ownerHistoryFetchedReg", null)
+  }
+
+  const resetFastagCard = () => {
+    setFastagLookup("")
+    setFastagError("")
+    setFastagData(null)
+    setFastagFetchedReg("")
+    setFastagLoading(false)
+    writeCache("dash_fastagData", null)
+    writeCache("dash_fastagFetchedReg", null)
   }
 
   const resetPanCard = () => {
@@ -270,6 +311,33 @@ export default function DashboardPage() {
   }
 
 
+  const fetchFastagStatus = async () => {
+    const reg = normalizeRegistration(fastagLookup)
+    if (!reg || fastagLoading) return
+    setFastagError("")
+    setFastagData(null)
+    setFastagLoading(true)
+
+    try {
+      const res = await fetch(`/api/fastag/status?registrationNumber=${encodeURIComponent(reg)}`, { method: "GET" })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json?.ok) {
+        throw new Error(json?.error || "FASTag status lookup failed")
+      }
+      const fData = json?.data ?? null
+      setFastagData(fData)
+      setFastagFetchedReg(reg)
+      setFastagLookup(reg)
+      writeCache("dash_fastagData", fData)
+      writeCache("dash_fastagFetchedReg", reg)
+    } catch (e: any) {
+      setFastagError(e?.message || "FASTag status lookup failed")
+    } finally {
+      setFastagLoading(false)
+    }
+  }
+
+
   useEffect(() => {
     if (!isAuthenticated) {
       router.replace("/login")
@@ -287,6 +355,16 @@ export default function DashboardPage() {
       eventSourceRef.current = null
     }
   }, [])
+
+  // Deliver the format the user actually chose on the dashboard without an extra click.
+  useEffect(() => {
+    if (!rcData || autoDownloadedRef.current) return
+    autoDownloadedRef.current = true
+    if (dashboardFormat === "mparivahan") void handleDownloadMparivahan()
+    else if (dashboardFormat === "newstyle") void handleDownloadNewStyle()
+    else void handleDownloadPng()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rcData])
 
 
   if (!isAuthenticated || !user || isAdmin) return null
@@ -434,6 +512,42 @@ export default function DashboardPage() {
     setDownloadType(null)
   }
 
+  // mParivahan button: renders the Virtual RC off-screen and saves it straight away as a PNG.
+  const handleDownloadMparivahan = async () => {
+    if (!rcData || downloading) return
+    setDownloading(true)
+    setDownloadType("mparivahan")
+    setDownloadFileError("")
+
+    try {
+      const reg = normalizeRegistration(String(rcData?.registrationNumber || downloadRegistration || "RC"))
+      await downloadVirtualRcPng("rc-virtual-capture-dashboard", `RC_${reg}_mParivahan.png`)
+    } catch (error) {
+      setDownloadFileError(error instanceof Error ? error.message : "Failed to generate mParivahan image")
+    }
+
+    setDownloading(false)
+    setDownloadType(null)
+  }
+
+  // New RC Style button: same canvas-ready contract as the mParivahan template.
+  const handleDownloadNewStyle = async () => {
+    if (!rcData || downloading) return
+    setDownloading(true)
+    setDownloadType("newstyle")
+    setDownloadFileError("")
+
+    try {
+      const reg = normalizeRegistration(String(rcData?.registrationNumber || downloadRegistration || "RC"))
+      await downloadVirtualRcPng("rc-newstyle-capture-dashboard", `RC_${reg}_NewStyle.png`)
+    } catch (error) {
+      setDownloadFileError(error instanceof Error ? error.message : "Failed to generate image")
+    }
+
+    setDownloading(false)
+    setDownloadType(null)
+  }
+
   const captureElementCanvas = async (elementId: string, scale = 2) => {
     const element = document.getElementById(elementId)
     if (!element) throw new Error("RC capture element not found")
@@ -479,11 +593,13 @@ export default function DashboardPage() {
     setDownloadError("")
     setDownloadFileError("")
     setRcData(null)
+    setVirtualOnly(false)
     setApiSteps(["active", "pending"])
     setFetchingRc(true)
 
     eventSourceRef.current?.close()
-    const source = new EventSource(`/api/rc/lookup/stream?registrationNumber=${encodeURIComponent(reg)}&fresh=1`)
+    const formatQs = dashboardFormat ? `&format=${encodeURIComponent(dashboardFormat)}` : ""
+    const source = new EventSource(`/api/rc/lookup/stream?registrationNumber=${encodeURIComponent(reg)}&fresh=1${formatQs}`)
     eventSourceRef.current = source
 
     const markActive = (stepIndex: number) => {
@@ -525,6 +641,10 @@ export default function DashboardPage() {
         return
       }
 
+      if (payload.virtualOnly === true) {
+        setVirtualOnly(true)
+        setDashboardFormat("mparivahan")
+      }
       setRcData(payload.data)
       void refreshUser().catch(() => { })
     })
@@ -553,6 +673,7 @@ export default function DashboardPage() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-background via-blue-50/30 to-background">
       <header className="border-b bg-white shadow-sm sticky top-0 z-50">
+        <ReferralMarquee />
         <div className="container mx-auto px-3 sm:px-4 py-3 sm:py-4 flex items-center justify-between">
           <div className="flex items-center gap-3 cursor-pointer" onClick={() => router.push("/dashboard")}>
             <div className="p-2 bg-primary rounded-lg">
@@ -599,7 +720,8 @@ export default function DashboardPage() {
                       <span className="font-semibold text-foreground">
                         {formatInr(REGISTERED_RC_DOWNLOAD_PRICE_INR, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}{" "}
                         each
-                      </span>
+                      </span>{" "}
+                      (Virtual RC {formatInr(REGISTERED_VIRTUAL_RC_PRICE_INR, { minimumFractionDigits: 0, maximumFractionDigits: 0 })})
                     </div>
                     <div className="text-sm text-muted-foreground">
                       Downloads available:{" "}
@@ -654,6 +776,8 @@ export default function DashboardPage() {
             <p className="text-sm sm:text-lg text-muted-foreground">Manage your wallet and download RC documents</p>
           </div>
 
+          <ReferralBanner />
+
           <div className="lg:hidden">
             <ServiceCatalog
               rcRegistration={downloadRegistration}
@@ -698,6 +822,20 @@ export default function DashboardPage() {
                     icon: FileClock,
                     iconClassName: "bg-purple-50 text-purple-700",
                   },
+                  {
+                    id: "fastag_status" as const,
+                    title: "FASTag Status Check",
+                    subtitle: "Free",
+                    icon: Radio,
+                    iconClassName: "bg-orange-50 text-orange-700",
+                  },
+                  {
+                    id: "insurance_check" as const,
+                    title: "Insurance Check & Quote",
+                    subtitle: `₹${INSURANCE_CHECK_PRICE_INR} via wallet · ₹${INSURANCE_PURCHASE_BONUS_INR} cashback`,
+                    icon: ShieldCheck,
+                    iconClassName: "bg-teal-50 text-teal-700",
+                  },
                 ].map((service) => {
                   const Icon = service.icon
                   const active = activeService === service.id
@@ -713,6 +851,7 @@ export default function DashboardPage() {
                         resetPanCard()
                         resetRcToMobileCard()
                         resetOwnerHistoryCard()
+                        resetFastagCard()
                       }}
                       className={cn(
                         "w-full rounded-lg border p-3 text-left transition hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -720,8 +859,10 @@ export default function DashboardPage() {
                       )}
                     >
                       <div className="flex items-center gap-3">
-                        <div className={cn("p-2 rounded-lg shrink-0", service.iconClassName)}>
+                        <div className={cn("relative p-2 rounded-lg shrink-0", service.iconClassName)}>
                           <Icon className="h-5 w-5" />
+                          {service.id === "fastag_status" ? <NewBadge until={FASTAG_STATUS_NEW_UNTIL} /> : null}
+                          {service.id === "insurance_check" ? <NewBadge until={INSURANCE_CHECK_NEW_UNTIL} /> : null}
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="font-semibold leading-tight break-words whitespace-normal">{service.title}</div>
@@ -759,49 +900,77 @@ export default function DashboardPage() {
                     {rcData ? (
                       <div className="space-y-3">
                         <div className="rounded-xl border bg-white p-3">
-                          {resultView === "mparivahan" ? (
-                            <div className="flex justify-center">
-                              <div className="overflow-x-auto">
-                                <VirtualRcTemplate
-                                  data={rcData}
-                                  id="rc-virtual-preview-dashboard-full"
-                                  showReturnButton
-                                  returnHref="/"
-                                  returnLabel="Return to Home"
-                                />
-                              </div>
-                            </div>
-                          ) : (
-                            <>
-                              <div className="w-full overflow-hidden">
-                                <RCDocumentPairPreview data={rcData} />
-                              </div>
-                            </>
-                          )}
+                          <div className="w-full overflow-hidden">
+                            {dashboardFormat === "mparivahan" ? (
+                              <VirtualRcTemplate data={rcData} id="rc-virtual-preview-dashboard" />
+                            ) : dashboardFormat === "newstyle" ? (
+                              <NewRcStyleTemplate data={rcData} id="rc-newstyle-preview-dashboard" />
+                            ) : (
+                              <RCDocumentPairPreview data={rcData} />
+                            )}
+                          </div>
                         </div>
 
                         {downloadFileError ? <div className="text-sm text-destructive">{downloadFileError}</div> : null}
 
-                        <div className="grid gap-3 sm:grid-cols-4">
-                          <Button type="button" size="lg" onClick={handleDownloadPng} disabled={downloading}>
+                        {virtualOnly ? (
+                          <div className="text-xs text-muted-foreground">
+                            Virtual RC order: only the mParivahan download is included. Chip Card and New Style are separate orders.
+                          </div>
+                        ) : null}
+                        <div className={`grid gap-3 ${virtualOnly ? "sm:grid-cols-2" : "sm:grid-cols-5"}`}>
+                          {!virtualOnly ? (
+                          <>
+                          <Button
+                            type="button"
+                            size="lg"
+                            variant={dashboardFormat === "card" ? "default" : "outline"}
+                            className={dashboardFormat === "card" ? "" : "bg-transparent"}
+                            onClick={handleDownloadPng}
+                            disabled={downloading}
+                          >
                             <FileImage className="h-5 w-5 mr-2" />
                             {downloading && downloadType === "png" ? "Generating..." : "Download PNG"}
                           </Button>
-                          <Button type="button" size="lg" onClick={handleDownloadPdf} disabled={downloading}>
+                          <Button
+                            type="button"
+                            size="lg"
+                            variant={dashboardFormat === "card" ? "default" : "outline"}
+                            className={dashboardFormat === "card" ? "" : "bg-transparent"}
+                            onClick={handleDownloadPdf}
+                            disabled={downloading}
+                          >
                             <FileText className="h-5 w-5 mr-2" />
                             {downloading && downloadType === "pdf" ? "Generating..." : "Download PDF"}
                           </Button>
+                          </>
+                          ) : null}
                           <Button
                             type="button"
-                            variant={resultView === "mparivahan" ? "default" : "outline"}
-                            className={resultView === "mparivahan" ? "" : "bg-transparent"}
+                            variant={dashboardFormat === "mparivahan" ? "default" : "outline"}
+                            className={dashboardFormat === "mparivahan" ? "relative mp-glow" : "relative bg-transparent mp-glow"}
                             size="lg"
-                            onClick={() => setResultView((prev) => (prev === "mparivahan" ? "documents" : "mparivahan"))}
+                            onClick={handleDownloadMparivahan}
                             disabled={downloading}
                           >
                             <Smartphone className="h-5 w-5 mr-2" />
-                            {resultView === "mparivahan" ? "Show Documents" : "mParivahan"}
+                            {downloading && downloadType === "mparivahan" ? "Generating..." : "mParivahan"}
+                            <NewBadge />
                           </Button>
+                          {!virtualOnly ? (
+                          <Button
+                            type="button"
+                            variant={dashboardFormat === "newstyle" ? "default" : "outline"}
+                            className="relative bg-transparent"
+                            size="lg"
+                            onClick={handleDownloadNewStyle}
+                            disabled={downloading}
+                          >
+                            <Sparkles className="h-5 w-5 mr-2" />
+                            {downloading && downloadType === "newstyle" ? "Generating..." : "New RC Style"}
+                            <NewBadge />
+                          </Button>
+                          ) : null}
                           <Button
                             type="button"
                             variant="outline"
@@ -814,6 +983,16 @@ export default function DashboardPage() {
                           </Button>
                         </div>
 
+                        {/* Off-screen render of the mParivahan Virtual RC, read by handleDownloadMparivahan. */}
+                        <div aria-hidden="true" className="pointer-events-none" style={{ position: "fixed", left: 0, top: 0, visibility: "hidden" }}>
+                          <VirtualRcTemplate data={rcData} id="rc-virtual-capture-dashboard" />
+                        </div>
+
+                        {/* Off-screen render of the New RC Style, read by handleDownloadNewStyle. */}
+                        <div aria-hidden="true" className="pointer-events-none" style={{ position: "fixed", left: 0, top: 0, visibility: "hidden" }}>
+                          <NewRcStyleTemplate data={rcData} id="rc-newstyle-capture-dashboard" />
+                        </div>
+
                         <div aria-hidden="true" className="pointer-events-none" style={{ position: "fixed", left: 0, top: 0, visibility: "hidden" }}>
                           <div id="rc-dashboard-capture" className="inline-flex bg-white">
                             <RCDocumentTemplate data={rcData} side="front" id="rc-front-dashboard-capture" />
@@ -824,21 +1003,21 @@ export default function DashboardPage() {
                       </div>
                     ) : (
                       <>
-                        <div className="space-y-2">
-                          <Label htmlFor="dashboard-registration" className="sr-only">
-                            Registration Number
-                          </Label>
-                          <Input
-                            id="dashboard-registration"
-                            type="text"
-                            placeholder="ENTER VEHICLE NUMBER (E.G., MH12AB1234)"
-                            value={downloadRegistration}
-                            onChange={(e) => setDownloadRegistration(e.target.value.toUpperCase())}
-                            className="h-11 text-center font-mono tracking-widest"
-                            autoComplete="off"
-                            inputMode="text"
-                          />
-                        </div>
+                        <RcFormatPicker
+                          registration={downloadRegistration}
+                          onRegistrationChange={setDownloadRegistration}
+                          format={dashboardFormat}
+                          onFormatChange={setDashboardFormat}
+                          prices={{
+                            card: REGISTERED_RC_DOWNLOAD_PRICE_INR,
+                            mparivahan: REGISTERED_VIRTUAL_RC_PRICE_INR,
+                            newstyle: REGISTERED_RC_DOWNLOAD_PRICE_INR,
+                          }}
+                          onSubmit={startDownloadFlow}
+                          submitLabel="Fetch RC Details"
+                          loading={fetchingRc}
+                          disabled={!acceptedTerms}
+                        />
 
                         <div className="rounded-xl border bg-white p-3">
                           <div className="flex items-start gap-3">
@@ -859,16 +1038,6 @@ export default function DashboardPage() {
                             </div>
                           </div>
                         </div>
-
-                        <Button
-                          className="w-full justify-start h-11 sm:h-12 text-sm sm:text-base"
-                          size="lg"
-                          onClick={startDownloadFlow}
-                          disabled={!downloadRegistration || !acceptedTerms || fetchingRc}
-                        >
-                          <Search className="h-5 w-5 mr-3" />
-                          {fetchingRc ? "Fetching..." : "Fetch RC Details"}
-                        </Button>
 
                         {(fetchingRc || apiSteps) && <RcApiProgressChecklist active={fetchingRc} steps={apiSteps} />}
 
@@ -1189,7 +1358,7 @@ export default function DashboardPage() {
                     ) : null}
                   </CardContent>
                 </Card>
-              ) : (
+              ) : activeService === "rc_owner_history" ? (
                 <Card className="order-2 lg:order-2 shadow-md lg:col-span-2">
                   <CardHeader>
                     <CardTitle className="text-xl">RC Owner History</CardTitle>
@@ -1273,6 +1442,70 @@ export default function DashboardPage() {
                     ) : null}
                   </CardContent>
                 </Card>
+              ) : activeService === "insurance_check" ? (
+                <Card className="order-2 lg:order-2 shadow-md lg:col-span-2">
+                  <CardHeader className="pb-0">
+                    <CardTitle className="text-xl">Vehicle Insurance Check &amp; Quote</CardTitle>
+                    <CardDescription>
+                      Check insurance status for ₹{INSURANCE_CHECK_PRICE_INR} and get a renewal quote with ₹{INSURANCE_PURCHASE_BONUS_INR} wallet cashback
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="px-2 sm:px-2">
+                    <InsuranceCheckPanel />
+                  </CardContent>
+                </Card>
+              ) : (
+                <Card className="order-2 lg:order-2 shadow-md lg:col-span-2">
+                  <CardHeader>
+                    <CardTitle className="text-xl">FASTag Status Check</CardTitle>
+                    <CardDescription>Check tag &amp; toll status — free for registered users</CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="dashboard-fastag" className="text-sm font-medium">
+                        Vehicle Registration Number
+                      </Label>
+                      <Input
+                        id="dashboard-fastag"
+                        type="text"
+                        placeholder="MH12AB1234"
+                        value={fastagLookup}
+                        onChange={(e) => {
+                          if (fastagData) return
+                          setFastagLookup(e.target.value.toUpperCase())
+                        }}
+                        className="h-11 text-center font-mono tracking-widest"
+                        autoComplete="off"
+                        inputMode="text"
+                        disabled={fastagLoading || Boolean(fastagData)}
+                      />
+                    </div>
+
+                    {fastagError ? <div className="text-sm text-destructive">{fastagError}</div> : null}
+
+                    {fastagData ? (
+                      <Button className="w-full h-11 sm:h-12" size="lg" variant="outline" onClick={resetFastagCard}>
+                        Clear
+                      </Button>
+                    ) : (
+                      <Button
+                        className="w-full h-11 sm:h-12"
+                        size="lg"
+                        onClick={fetchFastagStatus}
+                        disabled={!fastagLookup || fastagLoading || (Boolean(fastagFetchedReg) && fastagFetchedReg === normalizeRegistration(fastagLookup))}
+                      >
+                        {fastagLoading ? "Checking..." : "Check FASTag Status (Free)"}
+                      </Button>
+                    )}
+
+                    {fastagData ? (
+                      <div className="space-y-2">
+                        <div className="text-sm font-semibold">Result</div>
+                        <FastagResultTable rows={Array.isArray(fastagData) ? fastagData : [fastagData]} />
+                      </div>
+                    ) : null}
+                  </CardContent>
+                </Card>
               )}
             </div>
           </div>
@@ -1320,7 +1553,10 @@ export default function DashboardPage() {
                 <Gift className="h-5 w-5 text-primary" />
                 Refer & Earn
               </CardTitle>
-              <CardDescription>Earn ₹30 for every friend who signs up. They get ₹30 too!</CardDescription>
+              <CardDescription>
+                Earn ₹{REFERRAL_REWARD_INR} for every friend who signs up and makes their first recharge. They get ₹
+                {REFERRAL_SIGNUP_BONUS_INR} free on signup!
+              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="grid sm:grid-cols-2 gap-4">
@@ -1360,7 +1596,7 @@ export default function DashboardPage() {
                     </button>
                   </div>
                   <a
-                    href={`https://wa.me/?text=${encodeURIComponent(`Join VehicleRCDownload.com and get ₹30 in your wallet!\n\n${referralStats.referralLink}`)}`}
+                    href={`https://wa.me/?text=${encodeURIComponent(referralShareText(referralStats.referralLink))}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-2 rounded-md bg-green-600 text-white px-4 py-2 text-sm font-medium hover:bg-green-700 transition"

@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server"
 import { dbQuery } from "@/lib/server/db"
+import { checkFinvedexOrderStatus } from "@/lib/server/finvedex"
+import { settlePaidTransaction } from "@/lib/server/payment-settle"
 
 // Finvedex sends a POST webhook when payment status changes.
 // Common payload fields (adjust field names if Finvedex uses different keys):
@@ -53,9 +55,8 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true })
   }
 
-  // Mark transaction as completed
-  const txns = await dbQuery<{ id: string; status: string; type: string; user_id: string | null; amount: number }>(
-    "SELECT id, status, type, user_id, amount FROM transactions WHERE gateway_order_id = ? LIMIT 1",
+  const txns = await dbQuery<{ id: string; status: string }>(
+    "SELECT id, status FROM transactions WHERE gateway_order_id = ? LIMIT 1",
     [orderId],
   ).catch(() => [] as any[])
 
@@ -63,18 +64,9 @@ export async function POST(req: Request) {
   if (!txn) return NextResponse.json({ ok: true }) // unknown order — ignore
   if (txn.status === "completed") return NextResponse.json({ ok: true }) // already done
 
-  await dbQuery(
-    "UPDATE transactions SET status = 'completed', payment_method = 'finvedex' WHERE id = ?",
-    [txn.id],
-  ).catch(() => {})
-
-  // Credit wallet for recharge transactions
-  if (txn.type === "recharge" && txn.user_id) {
-    await dbQuery(
-      "UPDATE users SET wallet_balance = wallet_balance + ? WHERE id = ?",
-      [Number(txn.amount), txn.user_id],
-    ).catch(() => {})
-  }
+  // The webhook body isn't signed, so confirm with Finvedex before crediting anything.
+  if ((await checkFinvedexOrderStatus(orderId)) !== "completed") return NextResponse.json({ ok: true })
+  await settlePaidTransaction(txn.id)
 
   console.log(`[finvedex webhook] approved txn ${txn.id} order ${orderId} gateway_txn ${txnId}`)
 

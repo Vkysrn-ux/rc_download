@@ -52,8 +52,8 @@ export async function POST(req: Request) {
     const passwordHash = await bcrypt.hash(password, 12)
     const myReferralCode = await createUniqueReferralCode()
 
-    // Signup bonus: ₹30 if referred, otherwise ₹0 (referral reward applied below)
-    const initialBalance = referrerId ? 0 : 0
+    // Wallet starts at 0; the welcome bonus is credited below (the referrer is paid on this user's first recharge)
+    const initialBalance = 0
 
     await dbQuery(
       `INSERT INTO users (id, email, phone, name, password_hash, role, wallet_balance, email_verified_at, referral_code, referred_by_user_id)
@@ -61,7 +61,7 @@ export async function POST(req: Request) {
       [userId, email, phone, name, passwordHash, initialBalance, myReferralCode, referrerId],
     )
 
-    // Apply referral reward (credits both wallets + notifies referrer via WhatsApp)
+    // Credit the welcome bonus and record the referrer's pending reward (notifies referrer via WhatsApp)
     if (referrerId) {
       await applyReferralReward(userId).catch((err) => {
         console.error("[signup] referral reward failed:", err?.message)

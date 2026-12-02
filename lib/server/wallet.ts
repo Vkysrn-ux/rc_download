@@ -25,6 +25,8 @@ export async function chargeWalletForDownload(args: {
   registrationNumber: string
   price: number
   description?: string
+  /** False only when charging before the result is fetched; the order is then delivered later or auto-refunded. */
+  delivered?: boolean
 }): Promise<{ transactionId: string; walletBalance: number }> {
   const price = Number(args.price)
   if (!Number.isFinite(price) || price <= 0) throw new WalletError(500, "Invalid price configuration")
@@ -49,7 +51,8 @@ export async function chargeWalletForDownload(args: {
     const txnId = crypto.randomUUID()
     await exec(
       conn,
-      "INSERT INTO transactions (id, user_id, type, amount, status, payment_method, description, registration_number) VALUES (?, ?, 'download', ?, 'completed', 'wallet', ?, ?)",
+      `INSERT INTO transactions (id, user_id, type, amount, status, payment_method, description, registration_number, delivered_at)
+       VALUES (?, ?, 'download', ?, 'completed', 'wallet', ?, ?, ${args.delivered === false ? "NULL" : "NOW()"})`,
       [txnId, args.userId, -price, description, registrationNumber],
     )
 

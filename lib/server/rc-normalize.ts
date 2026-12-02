@@ -1,5 +1,7 @@
 import crypto from "crypto"
 
+import { hasRealPermit } from "@/lib/vehicle-transport"
+
 type AnyObj = Record<string, any>
 
 export type NormalizedRCData = {
@@ -26,6 +28,27 @@ export type NormalizedRCData = {
   registrationValidity?: string
   emissionNorms?: string
   unladenWeight?: string
+  grossVehicleWeight?: string
+  // Validity details (Surepass rc-full returns these; printed on the mParivahan Virtual RC).
+  fatherName?: string
+  insuranceCompany?: string
+  insurancePolicyNumber?: string
+  insuranceValidUpto?: string
+  fitnessValidUpto?: string
+  taxValidUpto?: string
+  puccNumber?: string
+  puccValidUpto?: string
+  // Transport detection for the T / NT badge (see lib/vehicle-transport.ts).
+  vehicleCategoryDescription?: string
+  permitNumber?: string
+  permitType?: string
+  permitValidUpto?: string
+  nationalPermitNumber?: string
+}
+
+/** True when the record carries the insurance fields (older cached records predate them). */
+export function hasInsuranceDetails(data: Partial<NormalizedRCData> | null | undefined) {
+  return Boolean(data?.insuranceValidUpto?.trim() || data?.insuranceCompany?.trim())
 }
 
 const KEY_INDEX_CACHE = new WeakMap<object, Map<string, any>>()
@@ -849,6 +872,18 @@ export function normalizeSurepassRcResponse(registrationNumber: string, raw: any
       "weight_unladen",
       "weightUnladen",
     ]),
+    grossVehicleWeight: firstStringFromSources(sources, [
+      "gross_vehicle_weight",
+      "grossVehicleWeight",
+      "vehicle_gross_weight",
+      "vehicleGrossWeight",
+      "gross_weight",
+      "grossWeight",
+      "gvw",
+      "rc_gvw",
+      "laden_weight",
+      "ladenWeight",
+    ]),
   }
 
   // Deep fallback for providers that nest values far away from the RC object we picked.
@@ -1086,6 +1121,14 @@ export function normalizeSurepassRcResponse(registrationNumber: string, raw: any
         "weightUnladen",
       ]) || normalized.unladenWeight
   }
+  if (!normalized.grossVehicleWeight?.trim()) {
+    normalized.grossVehicleWeight =
+      deepFirstString(root, ["gross_vehicle_weight", "grossVehicleWeight", "vehicle_gross_weight", "gross_weight", "gvw"]) ||
+      normalized.grossVehicleWeight
+  }
+  if (!normalized.grossVehicleWeight?.trim() || /^(0|NA|N\/A|-)$/i.test(normalized.grossVehicleWeight.trim())) {
+    delete normalized.grossVehicleWeight
+  }
   if (!normalized.emissionNorms?.trim()) {
     normalized.emissionNorms =
       deepFirstString(root, [
@@ -1176,6 +1219,84 @@ export function normalizeSurepassRcResponse(registrationNumber: string, raw: any
 
   // Template prints registration validity as-is; make it human-friendly if it's a date.
   normalized.registrationValidity = formatDdMmYyyyIfPossible(normalized.registrationValidity) ?? normalized.registrationValidity
+
+  // Validity details. Keys: Surepass rc-full first, then Cashfree VRS / ApniRC spellings.
+  const pick = (keys: string[]) => firstStringFromSources(sources, keys) || deepFirstString(root, keys) || undefined
+  const pickDate = (keys: string[]) => {
+    const value = pick(keys)
+    return value && !looksLikeBooleanish(value) ? normalizeDateString(value) : undefined
+  }
+  normalized.fatherName = pick(["father_name", "fatherName", "owner_father_name", "ownerFatherName", "son_wife_daughter_of"])
+  normalized.insuranceCompany = pick([
+    "insurance_company",
+    "insuranceCompany",
+    "vehicle_insurance_company_name",
+    "vehicleInsuranceCompanyName",
+    "insurance_company_name",
+    "insurer",
+    "insurance_comp",
+  ])
+  normalized.insurancePolicyNumber = pick([
+    "insurance_policy_number",
+    "insurancePolicyNumber",
+    "vehicle_insurance_policy_number",
+    "vehicleInsurancePolicyNumber",
+    "insurance_policy_no",
+    "policy_number",
+    "policy_no",
+  ])
+  normalized.insuranceValidUpto = pickDate([
+    "insurance_upto",
+    "insuranceUpto",
+    "vehicle_insurance_upto",
+    "vehicleInsuranceUpto",
+    "insurance_valid_upto",
+    "insuranceValidUpto",
+    "insurance_validity",
+    "insurance_expiry",
+  ])
+  normalized.fitnessValidUpto = pickDate(["fit_up_to", "fitUpTo", "rc_fit_upto", "fitness_upto", "fitness_valid_upto", "fitnessUpto"])
+  normalized.taxValidUpto = pickDate(["tax_upto", "taxUpto", "tax_paid_upto", "vehicle_tax_upto", "vehicleTaxUpto", "tax_valid_upto"])
+  normalized.puccNumber = pick(["pucc_number", "puccNumber", "pucc_no", "puc_number", "pucNumber", "rc_pucc_no"])
+  normalized.puccValidUpto = pickDate(["pucc_upto", "puccUpto", "pucc_valid_upto", "puc_upto", "pucUpto", "rc_pucc_upto"])
+  normalized.vehicleCategoryDescription = pick([
+    "vehicle_category_description",
+    "vehicleCategoryDescription",
+    "vehicle_category_desc",
+    "vehicleCategoryDesc",
+    "vehicle_class_desc",
+    "vehicleClassDesc",
+    "vehicle_class_description",
+  ])
+  // Only real permit numbers are kept; private vehicles come back as "0" / "NA".
+  const realPermit = (keys: string[]) => {
+    const value = pick(keys)
+    return value && hasRealPermit(value) ? value : undefined
+  }
+  normalized.permitNumber = realPermit(["permit_number", "permitNumber", "permit_no", "permitNo", "rc_permit_no"])
+  normalized.nationalPermitNumber = realPermit(["national_permit_number", "nationalPermitNumber", "rc_np_no", "np_number"])
+  if (normalized.permitNumber || normalized.nationalPermitNumber) {
+    const type = pick(["permit_type", "permitType", "rc_permit_type"])
+    normalized.permitType = type && !/^(NA|N\/A|0|-)$/i.test(type) ? type : undefined
+    normalized.permitValidUpto = pickDate(["permit_valid_upto", "permitValidUpto", "rc_permit_valid_upto", "permit_upto"])
+  }
+  for (const key of [
+    "vehicleCategoryDescription",
+    "permitNumber",
+    "permitType",
+    "permitValidUpto",
+    "nationalPermitNumber",
+    "fatherName",
+    "insuranceCompany",
+    "insurancePolicyNumber",
+    "insuranceValidUpto",
+    "fitnessValidUpto",
+    "taxValidUpto",
+    "puccNumber",
+    "puccValidUpto",
+  ] as const) {
+    if (!normalized[key]) delete normalized[key]
+  }
 
   const unmasked = unmaskNormalizedRcData(registrationNumber, normalized)
   normalized.ownerName = unmasked.ownerName

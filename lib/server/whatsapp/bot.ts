@@ -1,6 +1,10 @@
 import crypto from "crypto"
 import { dbQuery } from "@/lib/server/db"
-import { lookupRc, storeRcResult, normalizeRegistration, ExternalApiError } from "@/lib/server/rc-lookup"
+import { lookupRc, lookupRcForPaidOrder, storeRcResult, normalizeRegistration, ExternalApiError } from "@/lib/server/rc-lookup"
+import { markDelivered, markDeliveredByOrderId } from "@/lib/server/fulfillment"
+import { alertOrderFailure, alertSupportRequest } from "@/lib/server/order-alerts"
+import type { NormalizedRCData } from "@/lib/server/rc-normalize"
+import { fetchFastagStatus } from "@/lib/server/fastag"
 import { chargeWalletForDownload, WalletError } from "@/lib/server/wallet"
 import { makeFinvedexOrderId } from "@/lib/server/finvedex"
 import {
@@ -12,12 +16,21 @@ import {
   GUEST_RC_TO_MOBILE_PRICE_INR,
   REGISTERED_RC_OWNER_HISTORY_PRICE_INR,
   GUEST_RC_OWNER_HISTORY_PRICE_INR,
+  INSURANCE_PURCHASE_BONUS_INR,
+  INSURANCE_CHECK_PRICE_INR,
+  getRcFormatPriceInr,
+  rcDownloadDescription,
+  REGISTERED_VIRTUAL_RC_PRICE_INR,
 } from "@/lib/pricing"
-import { sendText, sendImage } from "./zingchat"
+import { createInsuranceLead, getInsuranceReport, statusLabel } from "@/lib/server/insurance"
+import { sendText, sendImage, sendDocument } from "./zingchat"
 import { generatePanImage } from "./rc-image"
-import { screenshotRcCard } from "./rc-screenshot"
+import { screenshotRcCard, renderMparivahanRc, renderNewStyleRc } from "./rc-screenshot"
 
 type Service = "rc" | "pan" | "mobile" | "owner"
+
+// How an RC is delivered: the classic front/back card image, or the mParivahan Virtual RC (RC2 command).
+type RcStyle = "card" | "mparivahan"
 
 type User = { id: string; name: string; wallet_balance: number }
 
@@ -39,7 +52,36 @@ async function ensureTable() {
       INDEX idx_phone_status (phone, status)
     )
   `)
+  // `style` records which RC layout the customer asked for (RC vs RC2) so it survives the payment redirect.
+  // Nullable + added lazily so existing rows/older code keep working; a duplicate-column error just means it exists.
+  await dbQuery("ALTER TABLE whatsapp_pending_requests ADD COLUMN style VARCHAR(20) NULL").catch(() => {})
   tableEnsured = true
+}
+
+let contactsTableEnsured = false
+async function ensureContactsTable() {
+  if (contactsTableEnsured) return
+  await dbQuery(`
+    CREATE TABLE IF NOT EXISTS whatsapp_contacts (
+      phone VARCHAR(20) PRIMARY KEY,
+      first_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `)
+  // Anyone who already placed a bot order has seen the menu before.
+  await dbQuery("INSERT IGNORE INTO whatsapp_contacts (phone) SELECT DISTINCT phone FROM whatsapp_pending_requests").catch(() => {})
+  contactsTableEnsured = true
+}
+
+/** Remembers the number; true only the first time it ever messages the bot. */
+async function recordContact(phone: string): Promise<boolean> {
+  try {
+    await ensureContactsTable()
+    const result = (await dbQuery("INSERT IGNORE INTO whatsapp_contacts (phone) VALUES (?)", [phone])) as any
+    return Number(result?.affectedRows || 0) === 1
+  } catch (err: any) {
+    console.error("[wa-bot] recordContact failed:", err?.message || err)
+    return false
+  }
 }
 
 async function findUserByPhone(rawPhone: string): Promise<User | null> {
@@ -60,11 +102,41 @@ async function findUserByPhone(rawPhone: string): Promise<User | null> {
 
 type Command =
   | { type: Service; query: string }
+  | { type: "rc2"; query: string }
+  | { type: "fts"; query: string }
+  | { type: "support"; query: string }
+  | { type: "insurance"; query: string }
+  | { type: "ins"; query: string }
+  | { type: "quote"; query: string }
   | { type: "balance" }
   | { type: "help" }
+  | { type: "unknown" }
 
 function parseMessage(text: string): Command {
   const t = text.trim().toUpperCase()
+
+  // Sent by the "contact us" button after a failed paid order (pre-filled with the order reference).
+  const supportM = t.match(/^ORDER\s+HELP\s+([A-Z0-9-]+)/)
+  if (supportM) return { type: "support", query: supportM[1].toLowerCase() }
+
+  // Sent by the website's "Chat with us" button after an insurance quote request.
+  const insuranceM = t.match(/^INSURANCE\s+QUOTE\s+([A-Z0-9]+)/)
+  if (insuranceM) return { type: "insurance", query: insuranceM[1] }
+
+  // INS = insurance status check (₹5, registered users); QUOTE = insurance quote request with purchase cashback.
+  const insM = t.match(/^INS(?:URANCE)?\s+([A-Z0-9]+)/)
+  if (insM) return { type: "ins", query: insM[1] }
+
+  const quoteM = t.match(/^QUOTE\s+([A-Z0-9]+)/)
+  if (quoteM) return { type: "quote", query: quoteM[1] }
+
+  // RC2 = same lookup as RC, delivered as the mParivahan Virtual RC at the lower Virtual RC price.
+  const rc2M = t.match(/^RC2\s+([A-Z0-9]+)/)
+  if (rc2M) return { type: "rc2", query: rc2M[1] }
+
+  // FTS = FASTag Status — free, registered users only (checked before RC so "RC ..." isn't shadowed).
+  const ftsM = t.match(/^FTS\s+([A-Z0-9]+)/)
+  if (ftsM) return { type: "fts", query: ftsM[1] }
 
   const rcM = t.match(/^RC\s+([A-Z0-9]+)/)
   if (rcM) return { type: "rc", query: rcM[1] }
@@ -80,7 +152,10 @@ function parseMessage(text: string): Command {
 
   if (t === "BALANCE" || t === "WALLET") return { type: "balance" }
 
-  return { type: "help" }
+  // Only an explicit greeting asks for the menu; anything else is a normal conversation.
+  if (/^(HI+|HELLO|HEY|MENU|HELP)[\s!.]*$/.test(t)) return { type: "help" }
+
+  return { type: "unknown" }
 }
 
 // ─── External API fetchers ───────────────────────────────────────────────────
@@ -248,9 +323,48 @@ function formatOwner(reg: string, json: any): string {
   return `🚗 *Owner History for ${reg}*\n\n${lines.join("\n\n")}`
 }
 
+function formatFastag(reg: string, rows: Array<Record<string, any>>): string {
+  // Newest tag first, matching the website's own ordering.
+  const sorted = [...rows].sort((a, b) => {
+    const parse = (v: string) => {
+      const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(v || "")
+      if (iso) return Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))
+      const dmy = /^(\d{2})-(\d{2})-(\d{4})/.exec(v || "")
+      if (dmy) return Date.UTC(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]))
+      return 0
+    }
+    return parse(b?.tagIssuedDate) - parse(a?.tagIssuedDate)
+  })
+
+  const emoji = (status: string) => {
+    const s = status.toLowerCase()
+    if (s.includes("active")) return "✅"
+    if (s.includes("hotlist") || s.includes("blacklist")) return "🚫"
+    if (s.includes("low balance")) return "🟠"
+    if (s.includes("closed") || s.includes("replaced")) return "⚪"
+    return "❔"
+  }
+
+  const lines = sorted.map((row, i) => {
+    const status = String(row?.status || "Unknown")
+    const bank = String(row?.bankName || "-")
+    const cls = String(row?.vehicleClass || "-")
+    const issued = String(row?.tagIssuedDate || "-")
+    return `${i + 1}. *${row?.tagId || "-"}*\n   ${emoji(status)} ${status} | ${bank} | ${cls}\n   Issued: ${issued}`
+  })
+
+  return `🏷️ *FASTag Status for ${reg}*\n\n${lines.join("\n\n")}`
+}
+
 // ─── Payment helpers ─────────────────────────────────────────────────────────
 
-async function createWhatsappPayment(phone: string, service: Service, query: string, _amount: number): Promise<string> {
+async function createWhatsappPayment(
+  phone: string,
+  service: Service,
+  query: string,
+  _amount: number,
+  style: RcStyle | null = null,
+): Promise<string> {
   await ensureTable()
 
   const pendingId = crypto.randomUUID()
@@ -260,9 +374,9 @@ async function createWhatsappPayment(phone: string, service: Service, query: str
   const appUrl = (process.env.APP_BASE_URL || "https://vehiclercdownload.com").replace(/\/$/, "")
 
   await dbQuery(
-    `INSERT INTO whatsapp_pending_requests (id, phone, service, query, order_id, status)
-     VALUES (?, ?, ?, ?, ?, 'pending')`,
-    [pendingId, phone, service, query.toUpperCase(), orderId],
+    `INSERT INTO whatsapp_pending_requests (id, phone, service, query, order_id, status, style)
+     VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+    [pendingId, phone, service, query.toUpperCase(), orderId, style],
   )
 
   return `${appUrl}/pay/whatsapp?id=${pendingId}`
@@ -270,25 +384,72 @@ async function createWhatsappPayment(phone: string, service: Service, query: str
 
 // ─── Service handlers ─────────────────────────────────────────────────────────
 
-async function handleRc(phone: string, query: string, user: User | null) {
-  const reg = normalizeRegistration(query)
+/** Sends the RC in the requested layout. The mParivahan layout goes out as a document to keep full resolution. */
+async function deliverRc(phone: string, data: NormalizedRCData, style: RcStyle) {
+  const reg = data.registrationNumber
+  if (style === "mparivahan") {
+    try {
+      const png = await renderMparivahanRc(data)
+      await sendDocument(phone, png.toString("base64"), `RC_${reg}_mParivahan.png`, "image/png", `mParivahan RC: ${reg}`)
+      return
+    } catch (err: any) {
+      // Never leave a paying customer empty-handed: fall back to the classic card.
+      console.error(`[wa-bot] mParivahan render failed for ${reg}, falling back to card:`, err?.message || err)
+      await sendText(phone, `⚠️ Couldn't build the mParivahan format right now — sending the standard RC instead.`)
+    }
+  }
+  // The RC command sends the New RC Style smart card; the older card layout is only a fallback.
+  let imgBuffer: Buffer
+  try {
+    imgBuffer = await renderNewStyleRc(data)
+  } catch (err: any) {
+    console.error(`[wa-bot] new-style render failed for ${reg}, falling back to classic card:`, err?.message || err)
+    imgBuffer = await screenshotRcCard(data)
+  }
+  await sendImage(phone, imgBuffer.toString("base64"), `RC Details: ${reg}`, "image/jpeg")
+}
 
-  if (!user || user.wallet_balance < REGISTERED_RC_DOWNLOAD_PRICE_INR) {
-    const price = GUEST_RC_DOWNLOAD_PRICE_INR
+async function handleRc(phone: string, query: string, user: User | null, style: RcStyle = "card") {
+  const reg = normalizeRegistration(query)
+  // RC2 (mParivahan Virtual RC) has its own, lower price; RC uses the standard one.
+  const walletPrice = getRcFormatPriceInr(style, false)
+
+  if (!user || user.wallet_balance < walletPrice) {
+    // Check the RC can be delivered before asking for money; the result is cached for delivery after payment.
+    try {
+      const precheck = await lookupRcForPaidOrder(reg, { userId: user?.id ?? null })
+      if (!precheck) {
+        await sendText(phone, `❌ Vehicle *${reg}* not found. Please check the registration number.`)
+        return
+      }
+      if (precheck.provider !== "cache") {
+        await storeRcResult(precheck.registrationNumber, user?.id ?? null, precheck.data, precheck.provider, precheck.providerRef).catch(() => {})
+      }
+    } catch (err: any) {
+      if (err instanceof ExternalApiError && err.status === 404) {
+        await sendText(phone, `❌ Vehicle *${reg}* not found. Please check the registration number.`)
+      } else {
+        await sendText(phone, `⚠️ RC servers are busy right now, so no payment was requested. Please try again in a few minutes.`)
+      }
+      return
+    }
+
+    // Must match servicePrice() in app/api/whatsapp/pay/route.ts, which sets the amount actually charged.
+    const price = getRcFormatPriceInr(style, true)
     let payUrl: string
     try {
-      payUrl = await createWhatsappPayment(phone, "rc", reg, price)
+      payUrl = await createWhatsappPayment(phone, "rc", reg, price, style === "mparivahan" ? style : null)
     } catch (err: any) {
       console.error(`[wa-bot] RC payment creation failed for ${reg}:`, err?.message || err)
       await sendText(phone, `❌ Unable to create payment. Please visit vehiclercdownload.com to get your RC details.`)
       return
     }
     const balanceNote = user
-      ? `\n\n⚠️ Wallet balance: ₹${user.wallet_balance} (need ₹${REGISTERED_RC_DOWNLOAD_PRICE_INR})\nPay directly below:`
+      ? `\n\n⚠️ Wallet balance: ₹${user.wallet_balance} (need ₹${walletPrice})\nPay directly below:`
       : ""
     await sendText(
       phone,
-      `🚗 *RC Details for ${reg}*${balanceNote}\n\nPay ₹${price} to receive your RC certificate image:\n\n${payUrl}\n\nYour RC image will be sent automatically after payment.`,
+      `🚗 *RC Details for ${reg}*${balanceNote}\n\nPay ₹${price} to receive your ${style === "mparivahan" ? "mParivahan RC" : "RC certificate image"}:\n\n${payUrl}\n\nYour RC image will be sent automatically after payment.`,
     )
     return
   }
@@ -303,15 +464,17 @@ async function handleRc(phone: string, query: string, user: User | null) {
     }
 
     await storeRcResult(result.registrationNumber, user.id, result.data, result.provider, result.providerRef).catch(() => {})
-    const { walletBalance } = await chargeWalletForDownload({
+    const { walletBalance, transactionId } = await chargeWalletForDownload({
       userId: user.id,
       registrationNumber: result.registrationNumber,
-      price: REGISTERED_RC_DOWNLOAD_PRICE_INR,
-      description: `WhatsApp RC - ${result.registrationNumber}`,
+      price: walletPrice,
+      description: `WhatsApp ${rcDownloadDescription(style, result.registrationNumber).replace("Vehicle RC Download", "RC")}`,
+      delivered: false,
     })
 
-    const imgBuffer = await screenshotRcCard(result.data)
-    await sendImage(phone, imgBuffer.toString("base64"), `RC Details: ${result.registrationNumber}`, "image/jpeg")
+    // If sending fails, the undelivered charge is credited back to the wallet automatically.
+    await deliverRc(phone, result.data, style)
+    await markDelivered(transactionId)
     await sendText(phone, `💰 New Wallet Balance: ₹${walletBalance}`)
   } catch (err: any) {
     if (err instanceof WalletError) {
@@ -321,6 +484,119 @@ async function handleRc(phone: string, query: string, user: User | null) {
     } else {
       await sendText(phone, `❌ Unable to fetch RC details right now. Please try again later.`)
     }
+  }
+}
+
+async function handleFastagStatus(phone: string, query: string, user: User | null) {
+  const reg = normalizeRegistration(query)
+
+  if (!user) {
+    await sendText(
+      phone,
+      `🏷️ *FASTag Status Check*\n\nThis is free, but only for registered users.\n\nRegister at vehiclercdownload.com to use it — takes a minute, and you get ₹30 free wallet credit too.`,
+    )
+    return
+  }
+
+  await sendText(phone, `⏳ Checking FASTag status for *${reg}*...`)
+
+  try {
+    const { rows } = await fetchFastagStatus(reg)
+    if (!rows.length) {
+      await sendText(phone, `❌ No FASTag found for *${reg}*.`)
+      return
+    }
+    await sendText(phone, formatFastag(reg, rows))
+  } catch (err: any) {
+    console.error(`[wa-bot] FASTag status failed for ${reg}:`, err?.message || err)
+    await sendText(phone, `❌ Unable to fetch FASTag status right now. Please try again later.`)
+  }
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+function prettyDate(value: string) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(value || "")
+  return m ? `${m[3]}-${MONTHS[+m[2] - 1]}-${m[1]}` : value || "-"
+}
+
+async function handleInsurance(phone: string, query: string, user: User | null) {
+  const reg = normalizeRegistration(query)
+
+  if (!user) {
+    await sendText(
+      phone,
+      `🛡️ *Vehicle Insurance Check*\n\nCheck insurance company & expiry for just ₹${INSURANCE_CHECK_PRICE_INR} — for registered users.\n\nRegister at vehiclercdownload.com (you get ₹30 free wallet credit), then send *INS ${reg}* again.\n\nWant a renewal quote right away? Reply *QUOTE ${reg}*`,
+    )
+    return
+  }
+  if (user.wallet_balance < INSURANCE_CHECK_PRICE_INR) {
+    await sendText(phone, `⚠️ Insurance check costs ₹${INSURANCE_CHECK_PRICE_INR}. Your wallet has ₹${user.wallet_balance}.\n\nRecharge at vehiclercdownload.com/wallet/recharge`)
+    return
+  }
+
+  await sendText(phone, `⏳ Checking insurance for *${reg}*...`)
+
+  try {
+    const report = await getInsuranceReport(reg, user.id)
+    if (!report) {
+      await sendText(phone, `❌ Vehicle *${reg}* not found. Please check the number.`)
+      return
+    }
+    if (!report.validUpto && !report.insurer) {
+      await sendText(phone, `ℹ️ No insurance details on RTO records for *${reg}*. No charge.\n\nWant a new policy quote? Reply *QUOTE ${reg}*`)
+      return
+    }
+
+    const { walletBalance } = await chargeWalletForDownload({
+      userId: user.id,
+      registrationNumber: reg,
+      price: INSURANCE_CHECK_PRICE_INR,
+      description: `WhatsApp Insurance Check - ${reg}`,
+    })
+    const icon = report.status === "active" ? "✅" : report.status === "expiring_soon" ? "⚠️" : "❌"
+    const lines = [
+      `🛡️ *Insurance Status — ${reg}*`,
+      report.vehicle ? `🚗 ${report.vehicle}` : null,
+      ``,
+      `${icon} *${statusLabel(report.status, report.daysLeft)}*`,
+      `Company: ${report.insurer || "-"}`,
+      `Policy No: ${report.policyNumber || "-"}`,
+      `Valid Upto: *${prettyDate(report.validUpto)}*`,
+      report.puccValidUpto ? `PUC Valid Upto: ${prettyDate(report.puccValidUpto)}` : null,
+      ``,
+      `🎁 Get the best renewal quote from us + *₹${INSURANCE_PURCHASE_BONUS_INR} cashback* when you buy.`,
+      `Reply *QUOTE ${reg}*`,
+      ``,
+      `💰 New Wallet Balance: ₹${walletBalance}`,
+    ]
+    await sendText(phone, lines.filter((l) => l !== null).join("\n"))
+  } catch (err: any) {
+    console.error(`[wa-bot] insurance check failed for ${reg}:`, err?.message || err)
+    if (err instanceof WalletError) await sendText(phone, `⚠️ ${err.message}`)
+    else await sendText(phone, `❌ Unable to check insurance right now. Please try again later. No charge.`)
+  }
+}
+
+async function handleQuote(phone: string, query: string, user: User | null) {
+  const reg = normalizeRegistration(query)
+  try {
+    const lead = await createInsuranceLead({
+      userId: user?.id ?? null,
+      registrationNumber: reg,
+      name: user?.name || "WhatsApp customer",
+      phone: phone.replace(/\D/g, "").slice(-10),
+      source: "WhatsApp",
+    })
+    const cashback = user
+      ? `🎁 Buy your policy through us and get *₹${INSURANCE_PURCHASE_BONUS_INR} cashback* in your wallet.`
+      : `🎁 Register at vehiclercdownload.com with this number to get *₹${INSURANCE_PURCHASE_BONUS_INR} cashback* when you buy.`
+    await sendText(
+      phone,
+      `${lead.duplicate ? "👍 We already have your request" : "🛡️ Thanks! Quote request received"} for *${reg}*.\n\nOur insurance advisor will send you the best quotes here shortly.\n\n${cashback}`,
+    )
+  } catch (err: any) {
+    console.error(`[wa-bot] quote request failed for ${reg}:`, err?.message || err)
+    await sendText(phone, `❌ Couldn't save your request. Please try again.`)
   }
 }
 
@@ -351,14 +627,16 @@ async function handlePan(phone: string, query: string, user: User | null) {
 
   try {
     const data = await fetchPan(pan)
-    const { walletBalance: panBalance } = await chargeWalletForDownload({
+    const { walletBalance: panBalance, transactionId: panTxnId } = await chargeWalletForDownload({
       userId: user.id,
       registrationNumber: pan,
       price: REGISTERED_PAN_DETAILS_PRICE_INR,
       description: `WhatsApp PAN - ${pan}`,
+      delivered: false,
     })
     const imgBuffer = await generatePanImage(pan, data)
     await sendImage(phone, imgBuffer.toString("base64"), `PAN Details: ${pan}`, "image/png")
+    await markDelivered(panTxnId)
     await sendText(phone, `💰 New Wallet Balance: ₹${panBalance}`)
   } catch (err: any) {
     console.error(`[wa-bot] PAN lookup failed for ${pan}:`, err?.message || err)
@@ -396,13 +674,15 @@ async function handleMobile(phone: string, query: string, user: User | null) {
 
   try {
     const data = await fetchMobile(reg)
-    const { walletBalance: mobileBalance } = await chargeWalletForDownload({
+    const { walletBalance: mobileBalance, transactionId: mobileTxnId } = await chargeWalletForDownload({
       userId: user.id,
       registrationNumber: reg,
       price: REGISTERED_RC_TO_MOBILE_PRICE_INR,
       description: `WhatsApp RC-to-Mobile - ${reg}`,
+      delivered: false,
     })
     await sendText(phone, formatMobile(reg, data) + `\n\n💰 New Wallet Balance: ₹${mobileBalance}`)
+    await markDelivered(mobileTxnId)
   } catch (err: any) {
     if (err instanceof WalletError) {
       await sendText(phone, `⚠️ ${err.message}`)
@@ -436,13 +716,15 @@ async function handleOwner(phone: string, query: string, user: User | null) {
 
   try {
     const data = await fetchOwner(reg)
-    const { walletBalance: ownerBalance } = await chargeWalletForDownload({
+    const { walletBalance: ownerBalance, transactionId: ownerTxnId } = await chargeWalletForDownload({
       userId: user.id,
       registrationNumber: reg,
       price: REGISTERED_RC_OWNER_HISTORY_PRICE_INR,
       description: `WhatsApp Owner History - ${reg}`,
+      delivered: false,
     })
     await sendText(phone, formatOwner(reg, data) + `\n\n💰 New Wallet Balance: ₹${ownerBalance}`)
+    await markDelivered(ownerTxnId)
   } catch (err: any) {
     if (err instanceof WalletError) {
       await sendText(phone, `⚠️ ${err.message}`)
@@ -458,6 +740,10 @@ const HELP_TEXT = `👋 *Welcome to RC Download*
 Type and reply any command to get started:
 
 *RC TN99X1234* — (Get RC certificate image 🚗)
+*RC2 TN99X1234* — (Get mParivahan Virtual RC 📱, just ₹${REGISTERED_VIRTUAL_RC_PRICE_INR})
+*FTS TN99X1234* — (Check FASTag status, free for registered users 🏷️)
+*INS TN99X1234* — (Check vehicle insurance status 🛡️)
+*QUOTE TN99X1234* — (Get insurance quote + ₹${INSURANCE_PURCHASE_BONUS_INR} cashback 🎁)
 *PAN DRBPS0XXX0* — (Get PAN details 📋)
 *Mobile TN99X1234* — (Get linked mobile number 📱)
 *Owner TN99X1234* — (Get ownership history 👤)
@@ -480,10 +766,36 @@ export async function handleWhatsappMessage(jid: string, messageText: string) {
   }
 
   const cmd = parseMessage(messageText)
+  const firstContact = await recordContact(phone)
+
+  // Unrecognised messages get no auto-reply (a person answers them), except a number's very first message.
+  if (cmd.type === "unknown") {
+    if (firstContact) await sendText(phone, HELP_TEXT)
+    return
+  }
 
   if (cmd.type === "help") {
     const greeting = user ? `Hi *${user.name}*! 👋\n\n` : ""
     await sendText(phone, greeting + HELP_TEXT)
+    return
+  }
+
+  if (cmd.type === "support") {
+    const order = await alertSupportRequest(phone, cmd.query, messageText)
+    const refundLine = order ? ` If we can't deliver it, your ₹${order.amount} will be refunded.` : ""
+    await sendText(
+      phone,
+      `🙏 Sorry for the trouble. We've received your request for order *${cmd.query}*.\n\nOur team will contact you here shortly.${refundLine}`,
+    )
+    return
+  }
+
+  if (cmd.type === "insurance") {
+    // The owner was already alerted when the quote form was submitted; a person replies with the quote here.
+    await sendText(
+      phone,
+      `🛡️ Thanks! We've got your insurance quote request for *${cmd.query}*.\n\nOur insurance advisor will send you the best quotes here shortly.\n\n🎁 Buy your policy through us and get *₹${INSURANCE_PURCHASE_BONUS_INR} cashback* in your wallet.`,
+    )
     return
   }
 
@@ -498,6 +810,10 @@ export async function handleWhatsappMessage(jid: string, messageText: string) {
   }
 
   if (cmd.type === "rc") await handleRc(phone, cmd.query, user)
+  else if (cmd.type === "rc2") await handleRc(phone, cmd.query, user, "mparivahan")
+  else if (cmd.type === "fts") await handleFastagStatus(phone, cmd.query, user)
+  else if (cmd.type === "ins") await handleInsurance(phone, cmd.query, user)
+  else if (cmd.type === "quote") await handleQuote(phone, cmd.query, user)
   else if (cmd.type === "pan") await handlePan(phone, cmd.query, user)
   else if (cmd.type === "mobile") await handleMobile(phone, cmd.query, user)
   else if (cmd.type === "owner") await handleOwner(phone, cmd.query, user)
@@ -514,29 +830,39 @@ export async function fulfillWhatsappPending(orderId: string) {
     service: Service
     query: string
     status: string
+    style: RcStyle | null
   }>(
-    "SELECT id, phone, service, query, status FROM whatsapp_pending_requests WHERE order_id = ? LIMIT 1",
+    "SELECT id, phone, service, query, status, style FROM whatsapp_pending_requests WHERE order_id = ? LIMIT 1",
     [orderId],
   )
 
   const pending = rows[0]
   if (!pending || pending.status !== "pending") return
 
-  await dbQuery("UPDATE whatsapp_pending_requests SET status = 'completed' WHERE id = ?", [pending.id])
+  // Atomic claim: the webhook, the success-page verify and the reconciler can all race here, and exactly
+  // one of them must win so the customer never receives the document twice.
+  const claim = (await dbQuery("UPDATE whatsapp_pending_requests SET status = 'completed' WHERE id = ? AND status = 'pending'", [
+    pending.id,
+  ])) as any
+  if (!claim?.affectedRows) return
 
   const { phone, service, query } = pending
+  const rcStyle: RcStyle = pending.style === "mparivahan" ? "mparivahan" : "card"
 
   try {
     if (service === "rc") {
       const reg = normalizeRegistration(query)
-      const result = await lookupRc(reg, { userId: null, bypassCache: false })
+      const result = await lookupRcForPaidOrder(reg, { userId: null })
       if (!result) {
-        await sendText(phone, `❌ Vehicle *${reg}* not found after payment. Please contact support.`)
+        await alertOrderFailure(orderId, "Vehicle not found after payment (WhatsApp)")
+        await sendText(
+          phone,
+          `❌ Vehicle *${reg}* not found after payment. Your payment is safe — it will be refunded.\n\nOur team has been notified and will contact you here. Reference: ${orderId}`,
+        )
         return
       }
       await storeRcResult(result.registrationNumber, null, result.data, result.provider, result.providerRef).catch(() => {})
-      const imgBuffer = await screenshotRcCard(result.data)
-      await sendImage(phone, imgBuffer.toString("base64"), `RC Details: ${result.registrationNumber}`, "image/jpeg")
+      await deliverRc(phone, result.data, rcStyle)
     } else if (service === "pan") {
       const pan = query.toUpperCase()
       const data = await fetchPan(pan)
@@ -551,9 +877,14 @@ export async function fulfillWhatsappPending(orderId: string) {
       const data = await fetchOwner(reg)
       await sendText(phone, formatOwner(reg, data))
     }
+    await markDeliveredByOrderId(orderId)
   } catch (err: any) {
     console.error(`[wa-bot] fulfillment failed for order ${orderId}:`, err?.message)
     await dbQuery("UPDATE whatsapp_pending_requests SET status = 'failed' WHERE id = ?", [pending.id]).catch(() => {})
-    await sendText(phone, `❌ Payment received but service is temporarily unavailable. Please contact support with reference: ${orderId}`)
+    await alertOrderFailure(orderId, `Delivery failed after payment (WhatsApp ${service}): ${String(err?.message || "unknown error").slice(0, 120)}`)
+    await sendText(
+      phone,
+      `❌ Payment received but the service is temporarily unavailable. Your payment is safe — if we can't deliver it, the full amount will be refunded.\n\nOur team has been notified and will contact you here. Reference: ${orderId}`,
+    )
   }
 }

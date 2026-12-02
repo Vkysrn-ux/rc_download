@@ -1,6 +1,9 @@
 import { dbQuery } from "@/lib/server/db"
-import { ExternalApiError, lookupRc, normalizeRegistration, storeRcResult, type RcLookupProgressEvent } from "@/lib/server/rc-lookup"
+import { ExternalApiError, lookupRcForPaidOrder, normalizeRegistration, storeRcResult, type RcLookupProgressEvent } from "@/lib/server/rc-lookup"
 import { checkFinvedexOrderStatus, makeFinvedexOrderId } from "@/lib/server/finvedex"
+import { markDelivered } from "@/lib/server/fulfillment"
+import { settleWebsiteOrder } from "@/lib/server/payment-settle"
+import { VIRTUAL_RC_DESCRIPTION_TAG } from "@/lib/pricing"
 
 const encoder = new TextEncoder()
 
@@ -25,8 +28,6 @@ export async function GET(req: Request) {
   const url = new URL(req.url)
   const transactionId = url.searchParams.get("transactionId") || ""
   const registrationParam = normalizeRegistration(url.searchParams.get("registration") || "")
-  const freshParam = (url.searchParams.get("fresh") || "").trim().toLowerCase()
-  const bypassCache = freshParam === "1" || freshParam === "true" || freshParam === "yes"
 
   const stream = new ReadableStream({
     async start(controller) {
@@ -44,7 +45,8 @@ export async function GET(req: Request) {
           type: "recharge" | "download"
           status: "pending" | "completed" | "failed"
           registration_number: string | null
-        }>("SELECT id, user_id, type, status, registration_number FROM transactions WHERE id = ? LIMIT 1", [transactionId])
+          description?: string | null
+        }>("SELECT id, user_id, type, status, registration_number, description FROM transactions WHERE id = ? LIMIT 1", [transactionId])
 
         let txn = txns[0]
 
@@ -79,6 +81,12 @@ export async function GET(req: Request) {
           return
         }
 
+        // The customer may have paid without our webhook firing: check with Finvedex before saying "pending".
+        if (txn.status === "pending") {
+          const { status } = await settleWebsiteOrder(txn.id)
+          if (status === "completed") txn.status = "completed"
+        }
+
         if (txn.status !== "completed") {
           writeEvent(controller, "server_error", {
             ok: false,
@@ -88,9 +96,8 @@ export async function GET(req: Request) {
           return
         }
 
-        const result = await lookupRc(txn.registration_number, {
+        const result = await lookupRcForPaidOrder(txn.registration_number, {
           userId: txn.user_id ?? null,
-          bypassCache,
           onProgress: (event: RcLookupProgressEvent) => {
             if (event.type === "provider_attempt") {
               writeEvent(controller, "progress", { stepIndex: providerIndexToStepIndex(event.providerIndex), state: "active" })
@@ -110,11 +117,14 @@ export async function GET(req: Request) {
         }
 
         await storeRcResult(result.registrationNumber, txn.user_id ?? null, result.data, result.provider, result.providerRef).catch(() => {})
+        await markDelivered(txn.id)
         writeEvent(controller, "done", {
           ok: true,
           registrationNumber: result.registrationNumber,
           data: result.data,
           provider: result.provider,
+          // A cheaper Virtual RC purchase only unlocks the mParivahan format.
+          virtualOnly: String(txn.description || "").includes(VIRTUAL_RC_DESCRIPTION_TAG),
         })
       } catch (error: any) {
         if (error instanceof ExternalApiError) {

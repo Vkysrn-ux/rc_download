@@ -7,6 +7,9 @@ import { ExternalApiError, normalizeRegistration } from "@/lib/server/rc-lookup"
 import { WalletError, chargeWalletForDownload } from "@/lib/server/wallet"
 import { getRcToMobilePriceInr, REGISTERED_RC_TO_MOBILE_PRICE_INR } from "@/lib/pricing"
 import { checkFinvedexOrderStatus, makeFinvedexOrderId } from "@/lib/server/finvedex"
+import { markDelivered } from "@/lib/server/fulfillment"
+import { settleWebsiteOrder } from "@/lib/server/payment-settle"
+import { alertOrderFailure } from "@/lib/server/order-alerts"
 
 const LookupSchema = z.object({
   registrationNumber: z.string().min(4).max(32),
@@ -20,7 +23,7 @@ async function verifyGuestPayment(transactionId: string, registrationNumber: str
     type: "recharge" | "download"
     amount: string | number
     status: "pending" | "completed" | "failed"
-    payment_method: "wallet" | "upi" | "razorpay" | "cashfree" | null
+    payment_method: "wallet" | "upi" | "razorpay" | "cashfree" | "finvedex" | null
     registration_number: string | null
   }>(
     "SELECT id, user_id, type, amount, status, payment_method, registration_number FROM transactions WHERE id = ? LIMIT 1",
@@ -36,6 +39,10 @@ async function verifyGuestPayment(transactionId: string, registrationNumber: str
   if (txn.type !== "download") throw new ExternalApiError(403, "Invalid transaction")
   const guestMethods = ["cashfree", "finvedex", "razorpay", "upi"]
   if (!guestMethods.includes(txn.payment_method || "")) throw new ExternalApiError(403, "Invalid transaction")
+  // Finvedex's webhook is unreliable: a "pending" payment may already be paid.
+  if (txn.status === "pending" && txn.payment_method === "finvedex") {
+    if ((await settleWebsiteOrder(txn.id)).status === "completed") txn.status = "completed"
+  }
   if (txn.status !== "completed") throw new ExternalApiError(402, "Payment not completed")
 
   const expected = getRcToMobilePriceInr(true)
@@ -169,7 +176,11 @@ async function handleRequest(args: { registrationNumberRaw: string; transactionI
     const txnId = (args.transactionId || "").trim()
     if (!txnId) return NextResponse.json({ ok: false, error: "Payment required" }, { status: 402 })
     await verifyGuestPayment(txnId, registrationNumber)
-    const data = await fetchRcToMobile(registrationNumber)
+    const data = await fetchRcToMobile(registrationNumber).catch(async (err) => {
+      await alertOrderFailure(txnId, `Website: RC to Mobile lookup failed after payment (${String(err?.message).slice(0, 100)})`)
+      throw err
+    })
+    await markDelivered(txnId)
     return NextResponse.json({ ok: true, registrationNumber, walletCharged: false, data })
   }
 

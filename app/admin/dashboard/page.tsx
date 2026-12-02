@@ -6,7 +6,7 @@ import { useAuth } from "@/lib/auth-context"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
-import { FileText, LogOut, Users, DollarSign, Activity, TrendingUp, Download, CreditCard, Cloud, RefreshCcw, BarChart3, IndianRupee } from "lucide-react"
+import { FileText, LogOut, Users, DollarSign, Activity, TrendingUp, Download, CreditCard, Cloud, RefreshCcw, BarChart3, IndianRupee, Undo2, KeyRound, Globe, ShieldCheck } from "lucide-react"
 
 interface Transaction {
   id: string
@@ -210,6 +210,35 @@ export default function AdminDashboardPage() {
                 >
                   <IndianRupee className="h-5 w-5 mr-3" />
                   Revenue Analytics
+                </Button>
+                <Button
+                  className="w-full justify-start h-12 text-base bg-indigo-600 hover:bg-indigo-700 text-white"
+                  onClick={() => router.push("/admin/sites")}
+                >
+                  <Globe className="h-5 w-5 mr-3" />
+                  All Sites (svcsccenter · Tollmate)
+                </Button>
+                <Button
+                  className="w-full justify-start h-12 text-base bg-teal-600 hover:bg-teal-700 text-white"
+                  onClick={() => router.push("/admin/insurance-leads")}
+                >
+                  <ShieldCheck className="h-5 w-5 mr-3" />
+                  Insurance Leads
+                </Button>
+                <Button
+                  className="w-full justify-start h-12 text-base bg-red-600 hover:bg-red-700 text-white"
+                  onClick={() => router.push("/admin/refunds")}
+                >
+                  <Undo2 className="h-5 w-5 mr-3" />
+                  Refunds Due
+                </Button>
+                <Button
+                  variant="outline"
+                  className="w-full justify-start h-12 text-base bg-transparent"
+                  onClick={() => router.push("/admin/partners")}
+                >
+                  <KeyRound className="h-5 w-5 mr-3" />
+                  API Partners
                 </Button>
                 <Button
                   variant="outline"

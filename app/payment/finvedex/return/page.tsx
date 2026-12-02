@@ -14,6 +14,7 @@ function FinvedexReturnContent() {
   const purpose = searchParams.get("purpose") || ""
   const registration = searchParams.get("registration") || ""
   const pan = searchParams.get("pan") || ""
+  const format = searchParams.get("format") || ""
 
   // Finvedex may append status/txn params to the redirect URL
   const statusParam = (
@@ -86,7 +87,8 @@ function FinvedexReturnContent() {
     } else if (purpose === "rc_owner_history" && registration) {
       router.replace(`/services?purpose=rc_owner_history&registration=${encodeURIComponent(registration)}&transactionId=${encodeURIComponent(transactionId)}`)
     } else if (registration) {
-      router.replace(`/payment/success?registration=${encodeURIComponent(registration)}&transactionId=${encodeURIComponent(transactionId)}`)
+      const formatQs = format ? `&format=${encodeURIComponent(format)}` : ""
+      router.replace(`/payment/success?registration=${encodeURIComponent(registration)}&transactionId=${encodeURIComponent(transactionId)}${formatQs}`)
     } else {
       router.replace("/transactions")
     }
