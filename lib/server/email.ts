@@ -41,7 +41,7 @@ export async function sendPasswordResetOtp(toEmail: string, otp: string): Promis
   const text = `Your password reset code is: ${otp}\n\nThis code expires in 10 minutes. If you did not request this, you can ignore this email.`
 
   if (!transport) {
-    console.warn("[email] SMTP not configured (missing SMTP_HOST/SMTP_USER/SMTP_PASS). OTP for", toEmail, ":", otp)
+    console.warn("[email] SMTP not configured (missing SMTP_HOST/SMTP_USER/SMTP_PASS)")
     return false
   }
 

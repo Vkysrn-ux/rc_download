@@ -14,12 +14,35 @@ function formatPhoneForUltraMsg(raw: string): string {
   return digits
 }
 
+import { sendText } from "@/lib/server/whatsapp/zingchat"
+
+const OTP_TEXT = (otp: string) =>
+  `Your RC Download password reset code is: *${otp}*\n\nThis code expires in 10 minutes.\nDo not share this code with anyone.`
+
+/**
+ * Sends the password-reset OTP on WhatsApp: first through our own Evolution gateway (the RC bot number),
+ * then UltraMsg as a fallback. UltraMsg alone stopped working when its subscription lapsed (2026-12).
+ */
 export async function sendWhatsAppOtp(toPhone: string, otp: string): Promise<boolean> {
+  const to = formatPhoneForUltraMsg(toPhone)
+  if (to && process.env.ZINGCHAT_API_URL && process.env.ZINGCHAT_API_KEY) {
+    try {
+      await sendText(to, OTP_TEXT(otp))
+      console.log(`[whatsapp] OTP sent to ${to.slice(0, 4)}…${to.slice(-3)} via RC gateway`)
+      return true
+    } catch (error: any) {
+      console.error("[whatsapp] RC gateway OTP failed, trying UltraMsg:", error?.message || error)
+    }
+  }
+  return sendViaUltraMsg(toPhone, otp)
+}
+
+async function sendViaUltraMsg(toPhone: string, otp: string): Promise<boolean> {
   const instanceId = process.env.ULTRAMSG_INSTANCE_ID
   const token = process.env.ULTRAMSG_TOKEN
 
   if (!instanceId || !token) {
-    console.warn("[whatsapp] UltraMsg not configured (missing ULTRAMSG_INSTANCE_ID/ULTRAMSG_TOKEN). OTP for", toPhone, ":", otp)
+    console.warn("[whatsapp] UltraMsg not configured (missing ULTRAMSG_INSTANCE_ID/ULTRAMSG_TOKEN)")
     return false
   }
 
@@ -40,7 +63,7 @@ export async function sendWhatsAppOtp(toPhone: string, otp: string): Promise<boo
       body: new URLSearchParams({
         token: token,
         to: to,
-        body: `Your RC Download password reset code is: *${otp}*\n\nThis code expires in 10 minutes.\nDo not share this code with anyone.`,
+        body: OTP_TEXT(otp),
       }),
     })
 
