@@ -5,6 +5,7 @@ import { markDelivered, markDeliveredByOrderId } from "@/lib/server/fulfillment"
 import { alertOrderFailure, alertSupportRequest } from "@/lib/server/order-alerts"
 import type { NormalizedRCData } from "@/lib/server/rc-normalize"
 import { fetchFastagStatus } from "@/lib/server/fastag"
+import { withPanBasicFallback } from "@/lib/server/pan-fallback"
 import { chargeWalletForDownload, WalletError } from "@/lib/server/wallet"
 import { makeFinvedexOrderId } from "@/lib/server/finvedex"
 import {
@@ -636,7 +637,7 @@ async function handlePan(phone: string, query: string, user: User | null) {
   await sendText(phone, `⏳ Fetching PAN details for *${pan}*...`)
 
   try {
-    const data = await fetchPan(pan)
+    const data = await withPanBasicFallback(() => fetchPan(pan), pan)
     const { walletBalance: panBalance, transactionId: panTxnId } = await chargeWalletForDownload({
       userId: user.id,
       registrationNumber: pan,
@@ -871,7 +872,7 @@ export async function fulfillWhatsappPending(orderId: string) {
       await deliverRc(phone, result.data, rcStyle)
     } else if (service === "pan") {
       const pan = query.toUpperCase()
-      const data = await fetchPan(pan)
+      const data = await withPanBasicFallback(() => fetchPan(pan), pan)
       const imgBuffer = await generatePanImage(pan, data)
       await sendImage(phone, imgBuffer.toString("base64"), `PAN Details: ${pan}`, "image/png")
     } else if (service === "mobile") {

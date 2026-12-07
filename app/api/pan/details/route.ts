@@ -12,6 +12,7 @@ import { checkFinvedexOrderStatus, makeFinvedexOrderId } from "@/lib/server/finv
 import { markDelivered } from "@/lib/server/fulfillment"
 import { settleWebsiteOrder } from "@/lib/server/payment-settle"
 import { alertOrderFailure } from "@/lib/server/order-alerts"
+import { withPanBasicFallback } from "@/lib/server/pan-fallback"
 
 const LookupSchema = z.object({
   panNumber: z.string().min(5).max(32),
@@ -267,7 +268,7 @@ async function handleRequest(args: { panNumberRaw: string; name?: string | null;
     if (!txnId) return NextResponse.json({ ok: false, error: "Payment required" }, { status: 402 })
     await verifyGuestPayment(txnId, panNumber)
 
-    const data = await fetchPanDetails(panNumber, nameForApi).catch(async (err) => {
+    const data = await withPanBasicFallback(() => fetchPanDetails(panNumber, nameForApi), panNumber).catch(async (err) => {
       await alertOrderFailure(txnId, `Website: PAN lookup failed after payment (${String(err?.message).slice(0, 100)})`)
       throw err
     })
@@ -284,7 +285,7 @@ async function handleRequest(args: { panNumberRaw: string; name?: string | null;
     return NextResponse.json({ ok: false, error: "Insufficient wallet balance." }, { status: 402 })
   }
 
-  const data = await fetchPanDetails(panNumber, nameForApi)
+  const data = await withPanBasicFallback(() => fetchPanDetails(panNumber, nameForApi), panNumber)
 
   const charged = await chargeWalletForDownload({
     userId: user.id,
@@ -314,6 +315,7 @@ export async function GET(req: Request) {
   } catch (error: any) {
     if (error instanceof WalletError) return NextResponse.json({ ok: false, error: error.message }, { status: error.status })
     if (error instanceof ExternalApiError) {
+      console.error(`[pan-details] lookup failed: HTTP ${error.status} ${error.message}`)
       const status =
         error.status === 404 ? 404 : error.status === 503 ? 503 : error.status === 401 || error.status === 403 ? 502 : 502
       return NextResponse.json({ ok: false, error: error.message }, { status })
@@ -336,6 +338,7 @@ export async function POST(req: Request) {
   } catch (error: any) {
     if (error instanceof WalletError) return NextResponse.json({ ok: false, error: error.message }, { status: error.status })
     if (error instanceof ExternalApiError) {
+      console.error(`[pan-details] lookup failed: HTTP ${error.status} ${error.message}`)
       const status =
         error.status === 404 ? 404 : error.status === 503 ? 503 : error.status === 401 || error.status === 403 ? 502 : 502
       return NextResponse.json({ ok: false, error: error.message }, { status })
