@@ -9,12 +9,13 @@ import { ExternalApiError } from "@/lib/server/rc-lookup"
  * so a paid lookup falls back to it instead of failing and being refunded.
  */
 
-/** True when Advance failed because Cashfree's upstream source is down (not a bad PAN or a bad key). */
+/**
+ * True when Advance failed on Cashfree's side (any 5xx or a timeout), not because of a bad PAN or a bad key (4xx).
+ * Cashfree's 5xx messages vary ("Authorised source is temporarily unavailable", "something went wrong"…),
+ * so match on the status alone.
+ */
 export function isPanSourceDown(error: unknown): boolean {
-  if (!(error instanceof ExternalApiError)) return false
-  if (error.status === 504) return true
-  const msg = String(error.message || "").toLowerCase()
-  return error.status >= 500 && (msg.includes("source") || msg.includes("unavailable") || msg.includes("verification_failed") || msg.includes("try again"))
+  return error instanceof ExternalApiError && error.status >= 500
 }
 
 function envJson(value: string | undefined): Record<string, string> {
