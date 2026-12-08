@@ -27,6 +27,10 @@ type RcFormatPickerProps = {
   disabled?: boolean
   /** Optional price shown on each option, e.g. { card: 18, mparivahan: 15, newstyle: 18 }. */
   prices?: Partial<Record<RcFormat, number>>
+  /** For guests: the lower registered-user price per option, shown under the price with a "register & save" note. */
+  memberPrices?: Partial<Record<RcFormat, number>>
+  /** Signup bonus shown in the "register & save" note. */
+  signupBonus?: number
 }
 
 /**
@@ -44,8 +48,16 @@ export function RcFormatPicker({
   loading = false,
   disabled = false,
   prices,
+  memberPrices,
+  signupBonus,
 }: RcFormatPickerProps) {
   const canSubmit = Boolean(registration.trim()) && Boolean(format) && !loading && !disabled
+  // "Register & save" note: uses the picked format, or Chip Card until one is picked.
+  const noteFormat: RcFormat = format ?? "card"
+  const guestPrice = prices?.[noteFormat]
+  const memberPrice = memberPrices?.[noteFormat]
+  const saving = guestPrice != null && memberPrice != null ? guestPrice - memberPrice : 0
+  const noteTitle = FORMATS.find((f) => f.id === noteFormat)?.title ?? "RC"
 
   return (
     <div className="rounded-2xl border-2 border-primary/20 bg-white p-5 sm:p-6 shadow-sm space-y-5">
@@ -94,7 +106,7 @@ export function RcFormatPicker({
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="font-semibold">{f.title}</span>
+                    <span className="font-semibold whitespace-nowrap">{f.title}</span>
                     {f.isNew ? (
                       <span className="rounded-full bg-gradient-to-r from-orange-500 to-red-500 px-1.5 py-0.5 text-[10px] font-bold uppercase leading-none text-white">
                         New
@@ -104,7 +116,12 @@ export function RcFormatPicker({
                   <div className="text-xs text-muted-foreground">{f.subtitle}</div>
                 </div>
                 {prices?.[f.id] != null ? (
-                  <div className="shrink-0 text-sm font-bold text-foreground">₹{prices[f.id]}</div>
+                  <div className="shrink-0 text-right leading-tight">
+                    <div className="text-sm font-bold text-foreground">₹{prices[f.id]}</div>
+                    {memberPrices?.[f.id] != null && memberPrices[f.id]! < prices[f.id]! ? (
+                      <div className="text-[11px] font-semibold text-green-700 whitespace-nowrap">₹{memberPrices[f.id]} member</div>
+                    ) : null}
+                  </div>
                 ) : null}
                 <div
                   className={cn(
@@ -119,6 +136,26 @@ export function RcFormatPicker({
           })}
         </div>
       </div>
+
+      {saving > 0 ? (
+        <div className="flex items-center gap-3 rounded-xl border border-green-200 bg-green-50 px-3 py-2.5">
+          <div className="min-w-0 flex-1 text-xs leading-snug text-green-900 sm:text-sm">
+            <span className="font-bold">Members pay ₹{memberPrice}</span> for {noteTitle} — save ₹{saving} on every RC
+            {signupBonus ? (
+              <>
+                , plus <span className="font-bold">₹{signupBonus} free</span> on signup
+              </>
+            ) : null}
+            .
+          </div>
+          <a
+            href="/signup"
+            className="shrink-0 rounded-full bg-green-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-green-700"
+          >
+            Register free
+          </a>
+        </div>
+      ) : null}
 
       <Button className="w-full h-12" size="lg" disabled={!canSubmit} onClick={onSubmit}>
         {loading ? "Working..." : canSubmit ? submitLabel : "Select a format to continue"}

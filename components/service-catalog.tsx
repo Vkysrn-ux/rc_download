@@ -17,6 +17,7 @@ import {
   INSURANCE_CHECK_PRICE_INR,
   INSURANCE_PURCHASE_BONUS_INR,
   REGISTERED_RC_DOWNLOAD_PRICE_INR,
+  REFERRAL_SIGNUP_BONUS_INR,
   getRcFormatPriceInr,
 } from "@/lib/pricing"
 import { NewBadge } from "@/components/new-badge"
@@ -90,7 +91,7 @@ export default function ServiceCatalog({
         id: "pan_details",
         title: "PAN Details",
         subtitle: "Lookup PAN information",
-        priceCaption: `₹${panDisplayPrice} per PAN data`,
+        priceCaption: `₹${panDisplayPrice} per PAN data${isAuthenticated ? "" : ` · ₹${getPanDetailsPriceInr(false)} for members`}`,
         icon: IdCard,
         iconClassName: "bg-emerald-50 text-emerald-700",
       },
@@ -98,7 +99,7 @@ export default function ServiceCatalog({
         id: "rc_to_mobile",
         title: "RC to Mobile Number",
         subtitle: "Find linked mobile number",
-        priceCaption: `₹${rcToMobileDisplayPrice} per Mobile`,
+        priceCaption: `₹${rcToMobileDisplayPrice} per Mobile${isAuthenticated ? "" : ` · ₹${rcToMobileRegisteredPrice} for members`}`,
         icon: Smartphone,
         iconClassName: "bg-emerald-50 text-emerald-700",
       },
@@ -106,7 +107,7 @@ export default function ServiceCatalog({
         id: "rc_owner_history",
         title: "RC Owner History",
         subtitle: "Owner transfer & history report",
-        priceCaption: `₹${ownerHistoryDisplayPrice} per report`,
+        priceCaption: `₹${ownerHistoryDisplayPrice} per report${isAuthenticated ? "" : ` · ₹${ownerHistoryRegisteredPrice} for members`}`,
         icon: FileClock,
         iconClassName: "bg-purple-50 text-purple-700",
       },
@@ -127,7 +128,7 @@ export default function ServiceCatalog({
         iconClassName: "bg-teal-50 text-teal-700",
       },
     ],
-    [rcDisplayPrice, panDisplayPrice, rcToMobileDisplayPrice, ownerHistoryDisplayPrice],
+    [isAuthenticated, rcDisplayPrice, panDisplayPrice, rcToMobileDisplayPrice, ownerHistoryDisplayPrice, rcToMobileRegisteredPrice, ownerHistoryRegisteredPrice],
   )
 
   const [openServiceId, setOpenServiceId] = useState<ServiceId | null>(null)
@@ -979,6 +980,12 @@ export default function ServiceCatalog({
           mparivahan: getRcFormatPriceInr("mparivahan", !isAuthenticated),
           newstyle: rcDisplayPrice,
         }}
+        memberPrices={
+          isAuthenticated
+            ? undefined
+            : { card: rcRegisteredPrice, mparivahan: getRcFormatPriceInr("mparivahan", false), newstyle: rcRegisteredPrice }
+        }
+        signupBonus={REFERRAL_SIGNUP_BONUS_INR}
       />
 
       <div className="grid gap-4 lg:grid-cols-2">
