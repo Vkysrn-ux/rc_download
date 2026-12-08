@@ -7,7 +7,7 @@ import { useAuth } from "@/lib/auth-context"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Home, FileImage, FileText, MessageCircle, Smartphone, Sparkles } from "lucide-react"
-import { makeOrderRef, supportWhatsAppUrl } from "@/lib/order-ref"
+import { makeOrderRef, refundWhatsAppUrl, supportWhatsAppUrl } from "@/lib/order-ref"
 import { REFERRAL_SIGNUP_BONUS_INR } from "@/lib/pricing"
 import { RCDocumentTemplate } from "@/components/rc-document-template"
 import { RCDocumentPairPreview } from "@/components/rc-document-pair"
@@ -459,9 +459,16 @@ function PaymentSuccessContent() {
                       </a>
                     </Button>
                     {!isAuthenticated ? (
-                      <Button asChild size="sm" variant="outline" className="ml-2 bg-white">
-                        <a href="/signup">Register &amp; get refund in wallet</a>
-                      </Button>
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <Button asChild size="sm" variant="outline" className="bg-white">
+                          <a href="/signup">Register &amp; get refund in wallet</a>
+                        </Button>
+                        <Button asChild size="sm" variant="outline" className="bg-white">
+                          <a href={refundWhatsAppUrl(orderRef)} target="_blank" rel="noopener noreferrer">
+                            Bank refund on WhatsApp
+                          </a>
+                        </Button>
+                      </div>
                     ) : null}
                   </div>
                 ) : null}

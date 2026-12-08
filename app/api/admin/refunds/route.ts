@@ -3,6 +3,7 @@ import { z } from "zod"
 import { getCurrentUser } from "@/lib/server/session"
 import { dbQuery } from "@/lib/server/db"
 import { makeFinvedexOrderId } from "@/lib/server/finvedex"
+import { notifyGuestRefunded } from "@/lib/server/refund-requests"
 
 type RefundRow = {
   id: string
@@ -95,5 +96,7 @@ export async function POST(req: Request) {
         )) as any)
 
   if (!result?.affectedRows) return NextResponse.json({ ok: false, error: "Order not found or already handled" }, { status: 409 })
+  // Tell the guest on WhatsApp that the bank refund is done.
+  if (action === "refunded") await notifyGuestRefunded(transactionId)
   return NextResponse.json({ ok: true })
 }

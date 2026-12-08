@@ -12,6 +12,12 @@ export function supportWhatsAppUrl(orderRef: string, detail: string) {
   return `https://wa.me/${number}?text=${encodeURIComponent(text)}`
 }
 
+/** WhatsApp chat link asking for a bank refund of a failed order; the bot replies with the refund status. */
+export function refundWhatsAppUrl(orderRef: string) {
+  const number = HELPDESK_NUMBER.length === 10 ? `91${HELPDESK_NUMBER}` : HELPDESK_NUMBER
+  return `https://wa.me/${number}?text=${encodeURIComponent(`REFUND ${orderRef}`)}`
+}
+
 /** WhatsApp chat link for an insurance quote request; the bot acknowledges messages starting "INSURANCE QUOTE". */
 export function insuranceQuoteWhatsAppUrl(registration: string, detail: string) {
   const number = HELPDESK_NUMBER.length === 10 ? `91${HELPDESK_NUMBER}` : HELPDESK_NUMBER

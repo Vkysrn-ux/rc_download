@@ -33,7 +33,9 @@ export async function POST(req: Request) {
         if ((key.remoteJid || "").endsWith("@g.us")) continue
 
         const ts = Number(item?.messageTimestamp || 0)
-        const jid: string = key.remoteJid || ""
+        // Privacy-mode senders arrive as "<id>@lid"; Evolution puts their real number in remoteJidAlt.
+        const alt: string = key.remoteJidAlt || key.senderPn || ""
+        const jid: string = (key.remoteJid || "").endsWith("@lid") && alt.endsWith("@s.whatsapp.net") ? alt : key.remoteJid || ""
         const text = extractText(item?.message || {}).trim()
 
         if (ts && Date.now() / 1000 - ts > 60) {

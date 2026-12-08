@@ -3,6 +3,7 @@ import { dbQuery } from "@/lib/server/db"
 import { lookupRc, lookupRcForPaidOrder, storeRcResult, normalizeRegistration, ExternalApiError } from "@/lib/server/rc-lookup"
 import { markDelivered, markDeliveredByOrderId } from "@/lib/server/fulfillment"
 import { alertOrderFailure, alertSupportRequest } from "@/lib/server/order-alerts"
+import { handleRefundMessage } from "@/lib/server/refund-requests"
 import type { NormalizedRCData } from "@/lib/server/rc-normalize"
 import { fetchFastagStatus } from "@/lib/server/fastag"
 import { withPanBasicFallback } from "@/lib/server/pan-fallback"
@@ -110,6 +111,7 @@ type Command =
   | { type: "ins"; query: string }
   | { type: "quote"; query: string }
   | { type: "balance" }
+  | { type: "refund"; query: string | null }
   | { type: "help" }
   | { type: "unknown" }
 
@@ -153,6 +155,13 @@ function parseMessage(text: string): Command {
   if (ownM) return { type: "owner", query: ownM[1] }
 
   if (t === "BALANCE" || t === "WALLET") return { type: "balance" }
+
+  // REFUND / REFUND STATUS / "need refund…" = bank refund request + status for failed paid orders;
+  // "REFUND rc1a2b…" looks up one order by its reference (for customers who paid with another number).
+  if (/\bREFUND/.test(t)) {
+    const refM = t.match(/\b(RC[0-9A-F]{18})\b/)
+    return { type: "refund", query: refM ? refM[1].toLowerCase() : null }
+  }
 
   // A message that is only a vehicle number (spaces/dashes allowed) = FASTag status.
   // Strict pattern so ordinary chat never triggers it: state code + RTO + series + 4 digits, or a BH-series number.
@@ -759,6 +768,7 @@ Send a Command or Reply:
 📞 *MOBILE TN99X1234* – Linked mobile
 🪪 *PAN ABCDE1234F* – PAN details
 💰 *BALANCE* – Wallet
+↩️ *REFUND* – Refund for a failed order
 
 🎁 Register free, get ₹30: vehiclercdownload.com`
 
@@ -803,6 +813,11 @@ export async function handleWhatsappMessage(jid: string, messageText: string) {
       phone,
       `🛡️ Thanks! We've got your insurance quote request for *${cmd.query}*.\n\nOur insurance advisor will send you the best quotes here shortly.\n\n🎁 Buy your policy through us and get *₹${INSURANCE_PURCHASE_BONUS_INR} cashback* in your wallet.`,
     )
+    return
+  }
+
+  if (cmd.type === "refund") {
+    await handleRefundMessage(phone, cmd.query, Boolean(user))
     return
   }
 
