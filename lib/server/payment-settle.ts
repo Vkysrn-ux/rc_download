@@ -2,6 +2,7 @@ import type mysql from "mysql2/promise"
 import { dbQuery, dbTransaction } from "@/lib/server/db"
 import { checkFinvedexOrderStatusStrict, makeFinvedexOrderId } from "@/lib/server/finvedex"
 import { releaseReferralReward } from "@/lib/server/referral"
+import { creditReservedOffer } from "@/lib/server/offers"
 
 /**
  * Marks a pending payment as paid and, for a wallet recharge, credits the wallet — in one DB transaction,
@@ -24,6 +25,8 @@ export async function settlePaidTransaction(transactionId: string): Promise<bool
       await conn.query("UPDATE users SET wallet_balance = wallet_balance + ? WHERE id = ?", [amount, txn.user_id])
       console.log(`[payment-settle] credited ₹${amount} to user ${txn.user_id} (txn ${transactionId})`)
       rechargedUserId = txn.user_id
+      // A recharge started with an offer code gets its bonus in the same DB transaction.
+      await creditReservedOffer(conn, transactionId)
     }
     return true
   })

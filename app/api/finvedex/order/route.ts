@@ -6,6 +6,7 @@ import { getCurrentUser } from "@/lib/server/session"
 import { createFinvedexOrder, makeFinvedexOrderId } from "@/lib/server/finvedex"
 import { getPanDetailsPriceInr, getRcFormatPriceInr, getRcOwnerHistoryPriceInr, getRcToMobilePriceInr, rcDownloadDescription } from "@/lib/pricing"
 import { ExternalApiError, lookupRcForPaidOrder, storeRcResult } from "@/lib/server/rc-lookup"
+import { checkOffer, reserveOffer } from "@/lib/server/offers"
 
 const CreateOrderSchema = z.discriminatedUnion("purpose", [
   z.object({
@@ -37,6 +38,7 @@ const CreateOrderSchema = z.discriminatedUnion("purpose", [
     purpose: z.literal("recharge"),
     amount: z.number().min(1),
     customerPhone: z.string().max(30),
+    offerCode: z.string().max(40).optional(),
   }),
 ])
 
@@ -132,6 +134,16 @@ export async function POST(req: Request) {
     description = `Wallet Recharge - ${phone}`
   }
 
+  // Offer code on a wallet recharge: check it before taking the payment, reserve it once the order is saved.
+  let offerReservation: { offerId: string; bonus: number } | null = null
+  if (parsed.data.purpose === "recharge" && parsed.data.offerCode?.trim()) {
+    if (!user) return NextResponse.json({ ok: false, error: "Please log in to use an offer code." }, { status: 401 })
+    const check = await checkOffer(user.id, parsed.data.offerCode, amountRupees)
+    if (!check.ok) return NextResponse.json({ ok: false, error: check.error }, { status: 400 })
+    offerReservation = { offerId: check.offer.id, bonus: check.bonus }
+    description = `Wallet Recharge (${check.offer.code}) - ${phone}`
+  }
+
   const purposeParam = parsed.data.purpose
   const refParam = purposeParam === "pan_details"
     ? `&pan=${encodeURIComponent(registrationNumber || "")}`
@@ -176,6 +188,12 @@ export async function POST(req: Request) {
   } catch {
     // DB logging is best-effort — don't block payment redirect on DB failure
     console.error("[finvedex order] failed to save transaction", transactionId)
+  }
+
+  if (offerReservation && userId) {
+    await reserveOffer({ ...offerReservation, userId, transactionId, amount: amountRupees }).catch((err) =>
+      console.error(`[finvedex order] offer reservation for ${transactionId} failed:`, err?.message),
+    )
   }
 
   return NextResponse.json({ ok: true, paymentUrl, transactionId, orderId, amount: amountRupees })

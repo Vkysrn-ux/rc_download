@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Home, FileImage, FileText, MessageCircle, Smartphone, Sparkles } from "lucide-react"
 import { makeOrderRef, supportWhatsAppUrl } from "@/lib/order-ref"
+import { REFERRAL_SIGNUP_BONUS_INR } from "@/lib/pricing"
 import { RCDocumentTemplate } from "@/components/rc-document-template"
 import { RCDocumentPairPreview } from "@/components/rc-document-pair"
 import VirtualRcTemplate from "@/components/virtual-rc"
@@ -76,7 +77,7 @@ function PaymentSuccessContent() {
   const paymentWaitsRef = useRef(0)
   const refundNotice = isAuthenticated
     ? "Your payment is safe — if we can't deliver it within 2 hours, the amount is credited back to your wallet automatically."
-    : "Your payment is safe — if we can't deliver it within 2 hours, the full amount will be refunded to your original payment method."
+    : `Your payment is safe — if we can't deliver it within 2 hours, the full amount will be refunded to your original payment method. Want it instantly? Register free with the same mobile number and get the amount in your wallet plus ₹${REFERRAL_SIGNUP_BONUS_INR} welcome bonus.`
   const [orderFailed, setOrderFailed] = useState(false)
   const failureReportedRef = useRef(false)
   const orderRef = transactionId ? makeOrderRef(transactionId) : ""
@@ -457,6 +458,11 @@ function PaymentSuccessContent() {
                         Chat with us on WhatsApp
                       </a>
                     </Button>
+                    {!isAuthenticated ? (
+                      <Button asChild size="sm" variant="outline" className="ml-2 bg-white">
+                        <a href="/signup">Register &amp; get refund in wallet</a>
+                      </Button>
+                    ) : null}
                   </div>
                 ) : null}
                 {!rcLoading && (

@@ -35,6 +35,11 @@ export default function WalletRechargePage() {
   const [error, setError] = useState("")
   const [finvedexPhone, setFinvedexPhone] = useState("")
   const amountPrefillRef = useRef(false)
+  const [offers, setOffers] = useState<{ code: string; title: string; minRecharge: number }[]>([])
+  const [offerCode, setOfferCode] = useState("")
+  const [applied, setApplied] = useState<{ code: string; bonus: number; amount: number } | null>(null)
+  const [offerMsg, setOfferMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [offerBusy, setOfferBusy] = useState(false)
 
   const savedPhoneDigits = phoneDigits(user?.phone || "")
   const hasSavedPhone = savedPhoneDigits.length >= 10 && savedPhoneDigits.length <= 15
@@ -66,8 +71,45 @@ export default function WalletRechargePage() {
       .catch(() => setConfig({ enableFinvedex: false }))
   }, [])
 
+  useEffect(() => {
+    if (!isAuthenticated) return
+    fetch("/api/offers")
+      .then((r) => r.json())
+      .then((d) => setOffers(Array.isArray(d?.offers) ? d.offers : []))
+      .catch(() => {})
+  }, [isAuthenticated])
+
   const enableFinvedex = Boolean(config?.enableFinvedex)
   const numericAmount = Number.parseFloat(amount || "0")
+  // An applied code is only valid for the amount it was checked against.
+  const activeOffer = applied && applied.amount === numericAmount ? applied : null
+
+  const applyOffer = async (codeArg?: string, amountArg?: number) => {
+    const code = (codeArg ?? offerCode).trim()
+    if (!code) return
+    const amt = amountArg ?? numericAmount
+    setOfferCode(code.toUpperCase())
+    if (!amt) {
+      setOfferMsg({ ok: false, text: "Choose an amount first." })
+      return
+    }
+    setOfferBusy(true)
+    setOfferMsg(null)
+    const res = await fetch("/api/offers", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code, amount: amt }),
+    })
+    const j = await res.json().catch(() => ({}))
+    setOfferBusy(false)
+    if (j?.ok) {
+      setApplied({ code: j.code, bonus: Number(j.bonus), amount: amt })
+      setOfferMsg({ ok: true, text: j.message })
+    } else {
+      setApplied(null)
+      setOfferMsg({ ok: false, text: j?.error || "This code can't be used." })
+    }
+  }
 
   const handlePaymentClick = () => {
     setError("")
@@ -102,7 +144,12 @@ export default function WalletRechargePage() {
       const res = await fetch("/api/finvedex/order", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ purpose: "recharge", amount: numericAmount, customerPhone: phone }),
+        body: JSON.stringify({
+          purpose: "recharge",
+          amount: numericAmount,
+          customerPhone: phone,
+          ...(activeOffer ? { offerCode: activeOffer.code } : {}),
+        }),
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) {
@@ -202,6 +249,51 @@ export default function WalletRechargePage() {
                   />
                   <p className="text-xs text-muted-foreground">Minimum recharge amount is INR {MIN_WALLET_RECHARGE_INR}.</p>
                 </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="offerCode" className="text-base">
+                    Offer code
+                  </Label>
+                  {offers.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      {offers.map((o) => (
+                        <button
+                          key={o.code}
+                          type="button"
+                          onClick={() => {
+                            const amt = numericAmount >= o.minRecharge ? numericAmount : o.minRecharge
+                            setAmount(String(amt))
+                            void applyOffer(o.code, amt)
+                          }}
+                          className="rounded-full border border-dashed border-green-500 bg-green-50 px-3 py-1 text-xs font-semibold text-green-800"
+                        >
+                          🎁 {o.code} · {o.title}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                  <div className="flex gap-2">
+                    <Input
+                      id="offerCode"
+                      placeholder="Enter code"
+                      value={offerCode}
+                      onChange={(e) => {
+                        setOfferCode(e.target.value.toUpperCase())
+                        setApplied(null)
+                        setOfferMsg(null)
+                      }}
+                      className="h-11 uppercase"
+                    />
+                    <Button type="button" variant="outline" className="h-11" onClick={() => void applyOffer()} disabled={offerBusy || !offerCode.trim()}>
+                      {offerBusy ? "Checking…" : "Apply"}
+                    </Button>
+                  </div>
+                  {offerMsg ? (
+                    <p className={`text-sm ${offerMsg.ok && activeOffer ? "text-green-700" : "text-red-600"}`}>
+                      {offerMsg.ok && !activeOffer ? "Amount changed — tap Apply again." : offerMsg.text}
+                    </p>
+                  ) : null}
+                </div>
               </CardContent>
               <CardFooter>
                 <Button
@@ -216,7 +308,7 @@ export default function WalletRechargePage() {
                   }
                 >
                   <CreditCard className="h-5 w-5 mr-3" />
-                  {`Continue to Pay ₹${amount || "0"}`}
+                  {`Continue to Pay ₹${amount || "0"}${activeOffer ? ` (+₹${activeOffer.bonus} bonus)` : ""}`}
                 </Button>
               </CardFooter>
             </Card>

@@ -39,6 +39,7 @@ import { InsuranceCheckPanel } from "@/components/insurance-check-panel"
 import { RcApiProgressChecklist, type RcApiStepStatus } from "@/components/rc-api-progress-checklist"
 import ServiceCatalog from "@/components/service-catalog"
 import ReferralBanner, { referralShareText } from "@/components/referral-banner"
+import GuestRefundClaim from "@/components/guest-refund-claim"
 import ReferralMarquee from "@/components/referral-marquee"
 import { RcFormatPicker, type RcFormat } from "@/components/rc-format-picker"
 const NewRcStyleTemplate = dynamic(() => import("@/components/rc-new-style"), { ssr: false })
@@ -778,6 +779,8 @@ export default function DashboardPage() {
             <h1 className="text-2xl sm:text-4xl font-bold mb-2">Dashboard</h1>
             <p className="text-sm sm:text-lg text-muted-foreground">Manage your wallet and download RC documents</p>
           </div>
+
+          <GuestRefundClaim />
 
           <ReferralBanner />
 

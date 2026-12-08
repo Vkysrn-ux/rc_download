@@ -6,7 +6,7 @@ import { useAuth } from "@/lib/auth-context"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
-import { FileText, LogOut, Users, DollarSign, Activity, TrendingUp, Download, CreditCard, Cloud, RefreshCcw, BarChart3, IndianRupee, Undo2, KeyRound, Globe, ShieldCheck } from "lucide-react"
+import { FileText, LogOut, Users, DollarSign, Activity, TrendingUp, Download, CreditCard, Cloud, RefreshCcw, BarChart3, IndianRupee, Undo2, KeyRound, Globe, ShieldCheck, Gift } from "lucide-react"
 
 interface Transaction {
   id: string
@@ -231,6 +231,13 @@ export default function AdminDashboardPage() {
                 >
                   <Undo2 className="h-5 w-5 mr-3" />
                   Refunds Due
+                </Button>
+                <Button
+                  className="w-full justify-start h-12 text-base bg-green-600 hover:bg-green-700 text-white"
+                  onClick={() => router.push("/admin/offers")}
+                >
+                  <Gift className="h-5 w-5 mr-3" />
+                  Offers
                 </Button>
                 <Button
                   variant="outline"
