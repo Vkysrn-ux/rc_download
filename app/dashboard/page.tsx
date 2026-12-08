@@ -674,22 +674,22 @@ export default function DashboardPage() {
     <div className="min-h-screen bg-gradient-to-br from-background via-blue-50/30 to-background">
       <header className="border-b bg-white shadow-sm sticky top-0 z-50">
         <ReferralMarquee />
-        <div className="container mx-auto px-3 sm:px-4 py-3 sm:py-4 flex items-center justify-between">
-          <div className="flex items-center gap-3 cursor-pointer" onClick={() => router.push("/dashboard")}>
-            <div className="p-2 bg-primary rounded-lg">
-              <FileText className="h-5 w-5 text-primary-foreground" />
+        <div className="container mx-auto px-3 sm:px-4 py-2.5 sm:py-4 flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3 cursor-pointer" onClick={() => router.push("/dashboard")}>
+            <div className="shrink-0 p-1.5 sm:p-2 bg-primary rounded-lg">
+              <FileText className="h-4 w-4 sm:h-5 sm:w-5 text-primary-foreground" />
             </div>
-            <div>
-              <div className="text-base sm:text-lg font-bold text-foreground">VehicleRCDownload.com</div>
-              <div className="text-xs text-muted-foreground">Docx Solutions</div>
+            <div className="min-w-0">
+              <div className="truncate text-sm sm:text-lg font-bold text-foreground">VehicleRCDownload.com</div>
+              <div className="truncate text-[11px] sm:text-xs text-muted-foreground">Docx Solutions</div>
             </div>
           </div>
-          <div className="flex items-center gap-3 sm:gap-4">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-4">
             <Dialog open={walletOpen} onOpenChange={setWalletOpen}>
               <DialogTrigger asChild>
                 <button
                   type="button"
-                  className="inline-flex items-center gap-2 rounded-md border bg-white/80 px-3 py-2 text-sm hover:bg-muted/40 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex items-center gap-1.5 sm:gap-2 rounded-md border bg-white/80 px-2 sm:px-3 py-1.5 sm:py-2 text-sm hover:bg-muted/40 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label="Wallet"
                 >
                   <span className="relative">
@@ -697,6 +697,9 @@ export default function DashboardPage() {
                     <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-primary-foreground">
                       <Plus className="h-3 w-3" />
                     </span>
+                  </span>
+                  <span className="font-semibold tabular-nums sm:hidden">
+                    {formatInr(Math.floor(user.walletBalance), { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
                   </span>
                   <span className="hidden sm:inline font-semibold tabular-nums">
                     {formatInr(user.walletBalance, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -761,7 +764,7 @@ export default function DashboardPage() {
               <span className="text-muted-foreground">Welcome, </span>
               <span className="font-semibold">{user.name}</span>
             </div>
-            <Button variant="outline" size="sm" onClick={handleLogout}>
+            <Button variant="outline" size="sm" onClick={handleLogout} aria-label="Logout" className="px-2 sm:px-3">
               <LogOut className="h-4 w-4 sm:mr-2" />
               <span className="hidden sm:inline">Logout</span>
             </Button>
