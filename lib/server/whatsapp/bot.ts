@@ -27,6 +27,7 @@ import {
 import { createInsuranceLead, getInsuranceReport, statusLabel } from "@/lib/server/insurance"
 import { sendText, sendImage, sendDocument } from "./zingchat"
 import { rememberChannel, type WaChannel } from "./channel"
+import { metaMenuStep, sendMetaMenu } from "./meta-menu"
 import { generatePanImage } from "./rc-image"
 import { screenshotRcCard, renderMparivahanRc, renderNewStyleRc } from "./rc-screenshot"
 
@@ -784,21 +785,32 @@ export async function handleWhatsappMessage(jid: string, messageText: string, ch
     console.error("[wa-bot] DB error finding user:", err)
   }
 
+  // Meta number: tap/type menu ("1" → asks for the vehicle number → becomes "RC TN09AB1234").
+  if (channel === "meta") {
+    const step = await metaMenuStep(phone, messageText)
+    if (step.handled) {
+      await recordContact(phone)
+      return
+    }
+    messageText = step.text
+  }
+
   const cmd = parseMessage(messageText)
   const firstContact = await recordContact(phone)
 
   // Unrecognised messages get no auto-reply (a person answers them), except a number's very first message.
   // The Meta number has no phone app, so nobody would see them there: always answer with the menu.
   if (cmd.type === "unknown") {
-    if (channel === "meta") {
-      const helpdesk = process.env.NEXT_PUBLIC_HELPDESK_WHATSAPP_NUMBER || ""
-      const human = helpdesk ? `\n\n🙋 To talk to our team, message wa.me/${helpdesk.replace(/\D/g, "")}` : ""
-      await sendText(phone, HELP_TEXT + human)
-    } else if (firstContact) await sendText(phone, HELP_TEXT)
+    if (channel === "meta") await sendMetaMenu(phone, user?.name)
+    else if (firstContact) await sendText(phone, HELP_TEXT)
     return
   }
 
   if (cmd.type === "help") {
+    if (channel === "meta") {
+      await sendMetaMenu(phone, user?.name)
+      return
+    }
     const greeting = user ? `Hi *${user.name}*! 👋\n\n` : ""
     await sendText(phone, greeting + HELP_TEXT)
     return

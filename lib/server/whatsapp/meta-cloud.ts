@@ -64,6 +64,11 @@ export async function metaSendDocument(phone: string, base64: string, fileName: 
   await sendMessage(phone, { type: "document", document: { id, filename: fileName, caption: caption || undefined } })
 }
 
+/** Interactive list / reply-button message (Meta only). */
+export async function metaSendInteractive(phone: string, interactive: Record<string, unknown>) {
+  await sendMessage(phone, { type: "interactive", interactive })
+}
+
 /** Blue ticks on the customer's message, so they see the bot picked it up. Best effort. */
 export async function metaMarkRead(messageId: string) {
   try {

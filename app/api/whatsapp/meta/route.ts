@@ -35,7 +35,8 @@ function messageText(m: any): string {
     case "button":
       return m.button?.text || m.button?.payload || ""
     case "interactive":
-      return m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || ""
+      // Menu taps carry the option id ("m1".."m9"), which the menu maps to a service.
+      return m.interactive?.list_reply?.id || m.interactive?.button_reply?.id || ""
     case "image":
       return m.image?.caption || ""
     case "document":
