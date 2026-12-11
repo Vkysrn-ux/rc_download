@@ -26,6 +26,7 @@ import {
 } from "@/lib/pricing"
 import { createInsuranceLead, getInsuranceReport, statusLabel } from "@/lib/server/insurance"
 import { sendText, sendImage, sendDocument } from "./zingchat"
+import { rememberChannel, type WaChannel } from "./channel"
 import { generatePanImage } from "./rc-image"
 import { screenshotRcCard, renderMparivahanRc, renderNewStyleRc } from "./rc-screenshot"
 
@@ -772,8 +773,9 @@ Send a Command or Reply:
 
 🎁 Register free, get ₹30: vehiclercdownload.com`
 
-export async function handleWhatsappMessage(jid: string, messageText: string) {
+export async function handleWhatsappMessage(jid: string, messageText: string, channel: WaChannel = "evolution") {
   const phone = jid.replace(/@.*$/, "")
+  await rememberChannel(phone, channel)
 
   let user: User | null = null
   try {
@@ -786,8 +788,13 @@ export async function handleWhatsappMessage(jid: string, messageText: string) {
   const firstContact = await recordContact(phone)
 
   // Unrecognised messages get no auto-reply (a person answers them), except a number's very first message.
+  // The Meta number has no phone app, so nobody would see them there: always answer with the menu.
   if (cmd.type === "unknown") {
-    if (firstContact) await sendText(phone, HELP_TEXT)
+    if (channel === "meta") {
+      const helpdesk = process.env.NEXT_PUBLIC_HELPDESK_WHATSAPP_NUMBER || ""
+      const human = helpdesk ? `\n\n🙋 To talk to our team, message wa.me/${helpdesk.replace(/\D/g, "")}` : ""
+      await sendText(phone, HELP_TEXT + human)
+    } else if (firstContact) await sendText(phone, HELP_TEXT)
     return
   }
 

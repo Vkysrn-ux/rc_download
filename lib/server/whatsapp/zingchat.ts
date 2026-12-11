@@ -1,3 +1,7 @@
+import { channelFor } from "./channel"
+import { metaSendDocument, metaSendImage, metaSendText } from "./meta-cloud"
+
+// Sends go out on the number the customer last wrote to: Evolution by default, Meta Cloud API when they messaged that number.
 function cfg() {
   const url = process.env.ZINGCHAT_API_URL || ""
   const key = process.env.ZINGCHAT_API_KEY || ""
@@ -28,6 +32,7 @@ async function post(path: string, body: unknown) {
 }
 
 export async function sendText(phone: string, text: string) {
+  if ((await channelFor(phone)) === "meta") return metaSendText(phone, text)
   await post("sendText", { number: normalizePhone(phone), text })
 }
 
@@ -36,6 +41,7 @@ export async function sendText(phone: string, text: string) {
  * WhatsApp, which matters for tall images (the mParivahan RC is 1200x3888 and would be unreadable).
  */
 export async function sendDocument(phone: string, base64: string, fileName: string, mimeType: string, caption?: string) {
+  if ((await channelFor(phone)) === "meta") return metaSendDocument(phone, base64, fileName, mimeType, caption)
   const media = base64.replace(/^data:.*?;base64,/, "")
   await post("sendMedia", {
     number: normalizePhone(phone),
@@ -48,6 +54,7 @@ export async function sendDocument(phone: string, base64: string, fileName: stri
 }
 
 export async function sendImage(phone: string, base64: string, caption?: string, mimeType = "image/jpeg") {
+  if ((await channelFor(phone)) === "meta") return metaSendImage(phone, base64, caption, mimeType)
   // Evolution API expects raw base64 or a URL, NOT a data URI prefix.
   const media = base64.replace(/^data:.*?;base64,/, "");
   const ext = mimeType === "image/png" ? "png" : "jpg"

@@ -48,7 +48,7 @@ export async function POST(req: Request) {
           continue
         }
 
-        await handleWhatsappMessage(jid, text)
+        await handleWhatsappMessage(jid, text, "evolution")
       }
     } catch (err) {
       console.error("[wa-webhook] handler error:", err)
