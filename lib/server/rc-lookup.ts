@@ -552,6 +552,8 @@ export async function lookupRc(
     cacheMaxAgeHours?: number
     /** Return only a cached result; never call the providers. */
     cacheOnly?: boolean
+    /** Accept a cached result whose owner name is masked (last resort when every provider is down). */
+    acceptMaskedCache?: boolean
   },
 ) {
   const registrationNumber = normalizeRegistration(registrationNumberRaw)
@@ -579,7 +581,7 @@ export async function lookupRc(
     const cachedProviderRef = cachedResult?.sourceProviderRef ?? null
     if (cached) {
       if (isNormalizedRcData(cached) && !hasMissingCriticalFields(cached)) {
-        if (!hasExternal || !isOwnerNameMasked(cached)) {
+        if (!hasExternal || !isOwnerNameMasked(cached) || options?.acceptMaskedCache) {
           emit?.({ type: "cache_hit" })
           return {
             registrationNumber,
@@ -591,7 +593,7 @@ export async function lookupRc(
       }
       const normalizedCached = normalizeSurepassRcResponse(registrationNumber, cached)
       if (normalizedCached && !hasMissingCriticalFields(normalizedCached)) {
-        if (!hasExternal || !isOwnerNameMasked(normalizedCached)) {
+        if (!hasExternal || !isOwnerNameMasked(normalizedCached) || options?.acceptMaskedCache) {
           emit?.({ type: "cache_hit" })
           return {
             registrationNumber,
@@ -617,6 +619,8 @@ export async function lookupRc(
 
   const errors: ExternalApiError[] = []
   let sawMaskedOwnerName = false
+  // First result with a masked owner name (Cashfree masks it). Delivered only if no provider gives a full one.
+  let maskedFallback: { data: NormalizedRCData; providerRef: string } | null = null
   for (const provider of providers) {
     try {
       emit?.({ type: "provider_attempt", providerIndex: provider.index })
@@ -648,6 +652,9 @@ export async function lookupRc(
 
       if (isOwnerNameMasked(normalized)) {
         sawMaskedOwnerName = true
+        if (!maskedFallback && !hasMissingCriticalFields(normalized)) {
+          maskedFallback = { data: normalized, providerRef: providerRefForCall(provider) }
+        }
         emit?.({ type: "provider_failed", providerIndex: provider.index, status: 200, message: "Owner name masked; trying next server" })
         void logRcApiCall({
           userId: options?.userId ?? null,
@@ -742,6 +749,9 @@ export async function lookupRc(
           httpStatus: 200,
           errorMessage: "Owner name masked",
         })
+        if (!maskedFallback && !hasMissingCriticalFields(normalized)) {
+          maskedFallback = { data: normalized, providerRef: "apnirc-b2b" }
+        }
         errors.push(new ExternalApiError(200, "Owner name masked"))
       } else {
         const unmasked = unmaskNormalizedRcData(registrationNumber, normalized)
@@ -789,6 +799,13 @@ export async function lookupRc(
 
   if (errors.length && errors.every((e) => e.status === 404) && !sawMaskedOwnerName) return null
 
+  // No provider gave the full owner name, but one gave the RC with the name masked: deliver that rather than fail.
+  if (maskedFallback) {
+    console.warn(`[rc-lookup] ${registrationNumber}: delivering masked-owner result from provider ${maskedFallback.providerRef}`)
+    emit?.({ type: "provider_succeeded", providerIndex: Number(maskedFallback.providerRef) || 0 })
+    return { registrationNumber, data: maskedFallback.data, provider: "external" as const, providerRef: maskedFallback.providerRef }
+  }
+
   const summary = errors.map((e) => `[${e.status}] ${e.message}`).join(" | ")
 
   // If we couldn't get a usable RC response, do not allow the flow to continue to payment/wallet deduction.
@@ -813,7 +830,8 @@ export async function lookupRcForPaidOrder(
     return await lookupRc(registrationNumberRaw, { ...options, cacheMaxAgeHours: PAID_ORDER_CACHE_HOURS })
   } catch (error) {
     if (!(error instanceof ExternalApiError) || error.status === 404) throw error
-    const stale = await lookupRc(registrationNumberRaw, { userId: options?.userId, cacheOnly: true }).catch(() => null)
+    // Accept a masked-owner copy too: it may be the very result the customer paid after.
+    const stale = await lookupRc(registrationNumberRaw, { userId: options?.userId, cacheOnly: true, acceptMaskedCache: true }).catch(() => null)
     if (stale) {
       options?.onProgress?.({ type: "cache_hit" })
       return stale
