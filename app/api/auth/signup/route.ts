@@ -5,6 +5,7 @@ import crypto from "crypto"
 import { dbQuery } from "@/lib/server/db"
 import { createUniqueReferralCode, findUserByReferralCode, applyReferralReward } from "@/lib/server/referral"
 import { REFERRAL_SIGNUP_BONUS_INR } from "@/lib/pricing"
+import { normalizeSignupPhone, verifySignupOtp } from "@/lib/server/signup-otp"
 
 const SignupSchema = z.object({
   name: z.string().trim().min(1).max(255),
@@ -12,6 +13,7 @@ const SignupSchema = z.object({
   phone: z.string().trim().min(1).max(32),
   password: z.string().min(6).max(200),
   refCode: z.string().trim().max(20).optional(),
+  otp: z.string().trim().regex(/^\d{6}$/).optional(),
 })
 
 export async function POST(req: Request) {
@@ -29,17 +31,20 @@ export async function POST(req: Request) {
     const existing = await dbQuery<{ id: string }>("SELECT id FROM users WHERE email = ? LIMIT 1", [email])
     if (existing[0]) return NextResponse.json({ ok: false, error: "Email already exists" }, { status: 409 })
 
-    const phoneDigits = phoneRaw.replace(/\D/g, "")
-    if (!phoneRaw.startsWith("+") || phoneDigits.length < 8 || phoneDigits.length > 15) {
-      return NextResponse.json(
-        { ok: false, error: "Invalid mobile number. Use country code (e.g. +9198...)" },
-        { status: 400 },
-      )
+    const phone = normalizeSignupPhone(phoneRaw)
+    if (!phone) {
+      return NextResponse.json({ ok: false, error: "Please enter a valid 10-digit mobile number." }, { status: 400 })
     }
-    const phone = `+${phoneDigits}`
 
     const existingPhone = await dbQuery<{ id: string }>("SELECT id FROM users WHERE phone = ? LIMIT 1", [phone])
     if (existingPhone[0]) return NextResponse.json({ ok: false, error: "Mobile number already exists" }, { status: 409 })
+
+    // The mobile must be confirmed with the WhatsApp code before the account and its bonus are created
+    if (!parsed.data.otp) {
+      return NextResponse.json({ ok: false, error: "Please enter the code sent to your WhatsApp." }, { status: 400 })
+    }
+    const check = await verifySignupOtp(phone, parsed.data.otp)
+    if (!check.ok) return NextResponse.json({ ok: false, error: check.error }, { status: 400 })
 
     // Validate referral code if provided
     let referrerId: string | null = null

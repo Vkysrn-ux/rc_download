@@ -26,6 +26,37 @@ export default function SignupPage() {
   const [error, setError] = useState("")
   const [info, setInfo] = useState("")
   const [loading, setLoading] = useState(false)
+  const [otp, setOtp] = useState("")
+  const [otpPhone, setOtpPhone] = useState("") // the number the code was sent to
+  const [resendIn, setResendIn] = useState(0)
+
+  useEffect(() => {
+    if (resendIn <= 0) return
+    const t = setTimeout(() => setResendIn((s) => s - 1), 1000)
+    return () => clearTimeout(t)
+  }, [resendIn])
+
+  const sendCode = async () => {
+    setError("")
+    setInfo("")
+    setLoading(true)
+    const res = await fetch("/api/auth/signup/otp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ phone: phone.trim(), email: email.trim() || undefined }),
+    })
+    const json = await res.json().catch(() => ({}))
+    setLoading(false)
+    if (!res.ok || !json?.ok) {
+      setError(json?.error || "Could not send the code")
+      return false
+    }
+    setOtpPhone(phone.trim())
+    setOtp("")
+    setResendIn(45)
+    setInfo(`We sent a 6-digit code to ${json.phone} on WhatsApp. Enter it below to finish signing up.`)
+    return true
+  }
 
   useEffect(() => {
     const ref = searchParams.get("ref")
@@ -47,8 +78,8 @@ export default function SignupPage() {
     }
 
     const phoneDigits = trimmedPhone.replace(/\D/g, "")
-    if (!trimmedPhone.startsWith("+") || phoneDigits.length < 8 || phoneDigits.length > 15) {
-      setError("Mobile number must include country code (e.g. +9198...)")
+    if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+      setError("Please enter a valid 10-digit mobile number")
       return
     }
 
@@ -62,8 +93,19 @@ export default function SignupPage() {
       return
     }
 
+    // Step 1: send the WhatsApp code (again if the number was changed)
+    if (!otpPhone || otpPhone !== trimmedPhone) {
+      await sendCode()
+      return
+    }
+    if (!/^\d{6}$/.test(otp.trim())) {
+      setError("Enter the 6-digit code sent to your WhatsApp")
+      return
+    }
+
+    // Step 2: create the account with the code
     setLoading(true)
-    const result = await signup(trimmedName, trimmedEmail, trimmedPhone, password, refCode || undefined)
+    const result = await signup(trimmedName, trimmedEmail, trimmedPhone, password, refCode || undefined, otp.trim())
     if (!result.ok) {
       setError(result.error || "Signup failed")
       setLoading(false)
@@ -118,7 +160,7 @@ export default function SignupPage() {
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="phone">Mobile Number (with country code)</Label>
+              <Label htmlFor="phone">WhatsApp Mobile Number</Label>
               <Input
                 id="phone"
                 inputMode="tel"
@@ -161,9 +203,39 @@ export default function SignupPage() {
                 autoComplete="off"
               />
             </div>
+            {otpPhone && otpPhone === phone.trim() && (
+              <div className="space-y-2">
+                <Label htmlFor="otp">WhatsApp Code</Label>
+                <Input
+                  id="otp"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  placeholder="6-digit code"
+                  value={otp}
+                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  className="text-sm text-primary hover:underline disabled:text-muted-foreground disabled:no-underline"
+                  disabled={loading || resendIn > 0}
+                  onClick={sendCode}
+                >
+                  {resendIn > 0 ? `Resend code in ${resendIn}s` : "Resend code"}
+                </button>
+              </div>
+            )}
             <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? "Creating account..." : "Sign up & Get ₹30 Bonus"}
+              {loading
+                ? "Please wait..."
+                : otpPhone && otpPhone === phone.trim()
+                  ? "Verify & Create Account"
+                  : "Send Code on WhatsApp"}
             </Button>
+            <p className="text-xs text-center text-muted-foreground">
+              We confirm your mobile number on WhatsApp. You get the ₹30 bonus once it is verified.
+            </p>
           </form>
         </CardContent>
         <CardFooter className="flex flex-col space-y-2">
