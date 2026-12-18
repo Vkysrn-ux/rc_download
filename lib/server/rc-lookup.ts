@@ -575,33 +575,38 @@ export async function lookupRc(
   const hasExternal = providers.length > 0 || Boolean(apnircB2bFallback)
 
   const shouldUseCache = !options?.bypassCache || options?.cacheOnly
+  // A recent copy whose owner name is masked (Cashfree). Reused instead of paying the same provider again.
+  let cachedMasked: { data: NormalizedRCData; providerRef: string | null } | null = null
   if (shouldUseCache) {
     const cachedResult = await getCached(registrationNumber, options?.cacheMaxAgeHours)
     const cached = cachedResult?.rcJson ?? null
     const cachedProviderRef = cachedResult?.sourceProviderRef ?? null
     if (cached) {
-      if (isNormalizedRcData(cached) && !hasMissingCriticalFields(cached)) {
-        if (!hasExternal || !isOwnerNameMasked(cached) || options?.acceptMaskedCache) {
+      const usable =
+        isNormalizedRcData(cached) && !hasMissingCriticalFields(cached)
+          ? cached
+          : (() => {
+              const n = normalizeSurepassRcResponse(registrationNumber, cached)
+              return n && !hasMissingCriticalFields(n) ? n : null
+            })()
+      if (usable) {
+        const masked = isOwnerNameMasked(usable)
+        if (!hasExternal || !masked) {
           emit?.({ type: "cache_hit" })
           return {
             registrationNumber,
-            data: unmaskNormalizedRcData(registrationNumber, cached),
+            data: unmaskNormalizedRcData(registrationNumber, usable),
             provider: "cache" as const,
             providerRef: cachedProviderRef,
           }
         }
-      }
-      const normalizedCached = normalizeSurepassRcResponse(registrationNumber, cached)
-      if (normalizedCached && !hasMissingCriticalFields(normalizedCached)) {
-        if (!hasExternal || !isOwnerNameMasked(normalizedCached) || options?.acceptMaskedCache) {
+        if (options?.acceptMaskedCache) {
           emit?.({ type: "cache_hit" })
-          return {
-            registrationNumber,
-            data: unmaskNormalizedRcData(registrationNumber, normalizedCached),
-            provider: "cache" as const,
-            providerRef: cachedProviderRef,
-          }
+          return { registrationNumber, data: usable, provider: "cache" as const, providerRef: cachedProviderRef }
         }
+        // Masked: keep it as the fallback if it is recent, so we don't buy the same masked answer again
+        const recent = await getCached(registrationNumber, MASKED_REUSE_HOURS).catch(() => null)
+        if (recent?.rcJson) cachedMasked = { data: usable, providerRef: cachedProviderRef }
       }
     }
   }
@@ -618,10 +623,14 @@ export async function lookupRc(
   }
 
   const errors: ExternalApiError[] = []
-  let sawMaskedOwnerName = false
+  let sawMaskedOwnerName = Boolean(cachedMasked)
   // First result with a masked owner name (Cashfree masks it). Delivered only if no provider gives a full one.
-  let maskedFallback: { data: NormalizedRCData; providerRef: string } | null = null
+  let maskedFallback: { data: NormalizedRCData; providerRef: string; fromCache?: boolean } | null = cachedMasked
+    ? { data: cachedMasked.data, providerRef: cachedMasked.providerRef ?? "", fromCache: true }
+    : null
   for (const provider of providers) {
+    // Already have this provider's (masked) answer from the last 24 hours: don't pay for it again
+    if (cachedMasked && cachedMasked.providerRef === providerRefForCall(provider)) continue
     try {
       emit?.({ type: "provider_attempt", providerIndex: provider.index })
       const raw = await fetchFromProvider(provider, registrationNumber)
@@ -801,7 +810,13 @@ export async function lookupRc(
 
   // No provider gave the full owner name, but one gave the RC with the name masked: deliver that rather than fail.
   if (maskedFallback) {
-    console.warn(`[rc-lookup] ${registrationNumber}: delivering masked-owner result from provider ${maskedFallback.providerRef}`)
+    console.warn(
+      `[rc-lookup] ${registrationNumber}: delivering masked-owner result from provider ${maskedFallback.providerRef}${maskedFallback.fromCache ? " (cached)" : ""}`,
+    )
+    if (maskedFallback.fromCache) {
+      emit?.({ type: "cache_hit" })
+      return { registrationNumber, data: maskedFallback.data, provider: "cache" as const, providerRef: maskedFallback.providerRef || null }
+    }
     emit?.({ type: "provider_succeeded", providerIndex: Number(maskedFallback.providerRef) || 0 })
     return { registrationNumber, data: maskedFallback.data, provider: "external" as const, providerRef: maskedFallback.providerRef }
   }
@@ -813,6 +828,9 @@ export async function lookupRc(
 
   throw new ExternalApiError(502, summary || "All RC providers failed")
 }
+
+/** A masked-owner copy this recent is reused rather than asking the masking provider again. */
+const MASKED_REUSE_HOURS = 24
 
 /** How recent a pre-payment lookup must be to be delivered as-is after payment. */
 export const PAID_ORDER_CACHE_HOURS = 24
