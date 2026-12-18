@@ -3,7 +3,8 @@ import { cookies } from "next/headers"
 import { dbQuery } from "@/lib/server/db"
 
 const COOKIE_NAME = "rc_app_session"
-const SESSION_DAYS = 30
+// Long-lived so customers stay logged in on their device (login is a WhatsApp code)
+const SESSION_DAYS = 365
 
 type SessionPayload = {
   sub: string

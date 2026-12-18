@@ -18,12 +18,12 @@ interface User {
 interface AuthContextType {
   user: User | null
   isAuthenticated: boolean
-  login: (identifier: string, password: string) => Promise<{ ok: boolean; error?: string }>
+  login: (identifier: string, password: string, otp?: string) => Promise<{ ok: boolean; error?: string }>
   signup: (
     name: string,
     email: string,
     phone: string,
-    password: string,
+    password: string | undefined,
     refCode?: string,
     otp?: string,
   ) => Promise<{ ok: boolean; error?: string }>
@@ -50,22 +50,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(me)
   }
 
-  const signup = async (name: string, email: string, phone: string, password: string, refCode?: string, otp?: string) => {
+  const signup = async (name: string, email: string, phone: string, password: string | undefined, refCode?: string, otp?: string) => {
     const res = await fetch("/api/auth/signup", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name, email, phone, password, ...(refCode ? { refCode } : {}), ...(otp ? { otp } : {}) }),
+      body: JSON.stringify({ name, email, phone, ...(password ? { password } : {}), ...(refCode ? { refCode } : {}), ...(otp ? { otp } : {}) }),
     })
     const json = await res.json().catch(() => ({}))
     if (!res.ok) return { ok: false, error: json?.error || "Signup failed" }
+    await refreshUser() // signup logs the user straight in
     return { ok: true }
   }
 
-  const login = async (identifier: string, password: string) => {
+  const login = async (identifier: string, password: string, otp?: string) => {
     const res = await fetch("/api/auth/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ identifier, password }),
+      body: JSON.stringify(otp ? { identifier, otp } : { identifier, password }),
     })
     const json = await res.json().catch(() => ({}))
     if (!res.ok) return { ok: false, error: json?.error || "Login failed" }

@@ -21,8 +21,6 @@ export default function SignupPage() {
   const [name, setName] = useState("")
   const [email, setEmail] = useState("")
   const [phone, setPhone] = useState("+91")
-  const [password, setPassword] = useState("")
-  const [confirmPassword, setConfirmPassword] = useState("")
   const [error, setError] = useState("")
   const [info, setInfo] = useState("")
   const [loading, setLoading] = useState(false)
@@ -83,16 +81,6 @@ export default function SignupPage() {
       return
     }
 
-    if (password !== confirmPassword) {
-      setError("Passwords do not match")
-      return
-    }
-
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters")
-      return
-    }
-
     // Step 1: send the WhatsApp code (again if the number was changed)
     if (!otpPhone || otpPhone !== trimmedPhone) {
       await sendCode()
@@ -105,16 +93,16 @@ export default function SignupPage() {
 
     // Step 2: create the account with the code
     setLoading(true)
-    const result = await signup(trimmedName, trimmedEmail, trimmedPhone, password, refCode || undefined, otp.trim())
+    const result = await signup(trimmedName, trimmedEmail, trimmedPhone, undefined, refCode || undefined, otp.trim())
     if (!result.ok) {
       setError(result.error || "Signup failed")
       setLoading(false)
       return
     }
 
-    setInfo("Account created. Redirecting to login…")
+    setInfo("Account created. Taking you to your dashboard…")
     setLoading(false)
-    setTimeout(() => router.push("/login?registered=1"), 700)
+    setTimeout(() => router.push("/dashboard"), 500)
   }
 
   return (
@@ -167,28 +155,6 @@ export default function SignupPage() {
                 placeholder="+91XXXXXXXXXX"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                required
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="password">Password</Label>
-              <Input
-                id="password"
-                type="password"
-                placeholder="••••••••"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="confirmPassword">Confirm Password</Label>
-              <Input
-                id="confirmPassword"
-                type="password"
-                placeholder="••••••••"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
                 required
               />
             </div>

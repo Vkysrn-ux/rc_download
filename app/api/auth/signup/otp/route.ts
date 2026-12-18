@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { z } from "zod"
 import { dbQuery } from "@/lib/server/db"
-import { normalizeSignupPhone, sendSignupOtp } from "@/lib/server/signup-otp"
+import { normalizeSignupPhone, sendWaOtp } from "@/lib/server/wa-otp"
 
 const Schema = z.object({
   phone: z.string().trim().min(1).max(32),
@@ -29,7 +29,7 @@ export async function POST(req: Request) {
   }
 
   const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || req.headers.get("x-real-ip") || "unknown"
-  const result = await sendSignupOtp(phone, ip)
+  const result = await sendWaOtp("signup", `signup:${phone}`, phone, ip)
   if (!result.ok) return NextResponse.json({ ok: false, error: result.error }, { status: result.status })
   return NextResponse.json({ ok: true, phone })
 }

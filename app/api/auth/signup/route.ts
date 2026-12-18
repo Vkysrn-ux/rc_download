@@ -5,13 +5,15 @@ import crypto from "crypto"
 import { dbQuery } from "@/lib/server/db"
 import { createUniqueReferralCode, findUserByReferralCode, applyReferralReward } from "@/lib/server/referral"
 import { REFERRAL_SIGNUP_BONUS_INR } from "@/lib/pricing"
-import { normalizeSignupPhone, verifySignupOtp } from "@/lib/server/signup-otp"
+import { normalizeSignupPhone, verifyWaOtp } from "@/lib/server/wa-otp"
+import { setSessionCookie } from "@/lib/server/session"
 
 const SignupSchema = z.object({
   name: z.string().trim().min(1).max(255),
   email: z.string().email(),
   phone: z.string().trim().min(1).max(32),
-  password: z.string().min(6).max(200),
+  // Optional: accounts now log in with a WhatsApp code
+  password: z.string().min(6).max(200).optional(),
   refCode: z.string().trim().max(20).optional(),
   otp: z.string().trim().regex(/^\d{6}$/).optional(),
 })
@@ -43,7 +45,7 @@ export async function POST(req: Request) {
     if (!parsed.data.otp) {
       return NextResponse.json({ ok: false, error: "Please enter the code sent to your WhatsApp." }, { status: 400 })
     }
-    const check = await verifySignupOtp(phone, parsed.data.otp)
+    const check = await verifyWaOtp(`signup:${phone}`, parsed.data.otp)
     if (!check.ok) return NextResponse.json({ ok: false, error: check.error }, { status: 400 })
 
     // Validate referral code if provided
@@ -54,7 +56,8 @@ export async function POST(req: Request) {
     }
 
     const userId = crypto.randomUUID()
-    const passwordHash = await bcrypt.hash(password, 12)
+    // No password chosen: store a random one nobody knows (login is by WhatsApp code; Forgot password can set one)
+    const passwordHash = await bcrypt.hash(password || crypto.randomBytes(32).toString("hex"), 12)
     const myReferralCode = await createUniqueReferralCode()
 
     // Wallet starts at 0; the welcome bonus is credited below (the referrer is paid on this user's first recharge)
@@ -84,6 +87,8 @@ export async function POST(req: Request) {
       )
     }
 
+    // The number was just confirmed on WhatsApp, so log the new user straight in
+    await setSessionCookie(userId)
     return NextResponse.json({ ok: true, referralCode: myReferralCode })
   } catch (error: any) {
     const msg = typeof error?.message === "string" ? error.message : ""

@@ -4,8 +4,10 @@ import { randomOtp6, sha256Hex } from "@/lib/server/security"
 import { sendText } from "@/lib/server/whatsapp/zingchat"
 
 /**
- * Sign-up phone check: a 6-digit code is sent on WhatsApp (Evolution, the RC number) and must be entered
- * before the account (and its welcome bonus) is created. Stops sign-ups with made-up numbers.
+ * WhatsApp codes (Evolution, the RC number) for sign-up and password-free login.
+ * Sign-up: the code must be entered before the account (and its welcome bonus) is created, which stops
+ * sign-ups with made-up numbers. Login: the code replaces the password.
+ * Codes are keyed "signup:<phone>" or "login:<user id>".
  */
 
 const CODE_TTL_MS = 10 * 60 * 1000
@@ -37,8 +39,8 @@ let ensured = false
 async function ensureTable() {
   if (ensured) return
   await dbQuery(`
-    CREATE TABLE IF NOT EXISTS signup_otps (
-      phone VARCHAR(20) PRIMARY KEY,
+    CREATE TABLE IF NOT EXISTS wa_otps (
+      otp_key VARCHAR(64) PRIMARY KEY,
       code_hash CHAR(64) NOT NULL,
       expires_at DATETIME NOT NULL,
       attempts INT NOT NULL DEFAULT 0,
@@ -52,8 +54,8 @@ async function ensureTable() {
 
 type Row = { expires_at: Date; attempts: number; last_sent_at: Date; window_start: Date; sends_in_window: number; code_hash: string }
 
-async function getRow(phone: string): Promise<Row | null> {
-  const rows = await dbQuery<Row>("SELECT * FROM signup_otps WHERE phone = ?", [phone])
+async function getRow(key: string): Promise<Row | null> {
+  const rows = await dbQuery<Row>("SELECT * FROM wa_otps WHERE otp_key = ?", [key])
   return rows[0] || null
 }
 
@@ -67,10 +69,23 @@ function ipAllowed(ip: string) {
   return true
 }
 
-export async function sendSignupOtp(phone: string, ip: string): Promise<{ ok: true } | { ok: false; error: string; status: number }> {
+export type OtpPurpose = "signup" | "login"
+
+const MESSAGES: Record<OtpPurpose, (otp: string) => string> = {
+  signup: (otp) => `Your Docs360 sign-up code is: *${otp}*\n\nThis code expires in 10 minutes.\nDo not share this code with anyone.`,
+  login: (otp) => `Your Docs360 login code is: *${otp}*\n\nThis code expires in 10 minutes.\nDo not share this code with anyone.`,
+}
+
+/** Sends a code to `phone`. `key` identifies what it is for, e.g. "signup:+91…" or "login:<user id>". */
+export async function sendWaOtp(
+  purpose: OtpPurpose,
+  key: string,
+  phone: string,
+  ip: string,
+): Promise<{ ok: true } | { ok: false; error: string; status: number }> {
   await ensureTable()
   const now = Date.now()
-  const row = await getRow(phone)
+  const row = await getRow(key)
   if (row && now - new Date(row.last_sent_at).getTime() < RESEND_GAP_MS) {
     return { ok: false, error: "Please wait a few seconds before asking for another code.", status: 429 }
   }
@@ -82,42 +97,39 @@ export async function sendSignupOtp(phone: string, ip: string): Promise<{ ok: tr
 
   const otp = randomOtp6()
   try {
-    await sendText(
-      phone,
-      `Your Docs360 sign-up code is: *${otp}*\n\nThis code expires in 10 minutes.\nDo not share this code with anyone.`,
-    )
+    await sendText(phone, MESSAGES[purpose](otp))
   } catch (err: any) {
-    console.error("[signup-otp] send failed:", err?.message || err)
+    console.error(`[wa-otp] ${purpose} send failed:`, err?.message || err)
     return { ok: false, error: "Could not send a code to this number on WhatsApp. Please use a WhatsApp number.", status: 400 }
   }
 
   // All times are written as JS Dates so mysql2 converts them the same way when they are read back.
   const sentAt = new Date(now)
   await dbQuery(
-    `INSERT INTO signup_otps (phone, code_hash, expires_at, attempts, last_sent_at, window_start, sends_in_window)
+    `INSERT INTO wa_otps (otp_key, code_hash, expires_at, attempts, last_sent_at, window_start, sends_in_window)
      VALUES (?, ?, ?, 0, ?, ?, 1)
      ON DUPLICATE KEY UPDATE code_hash = VALUES(code_hash), expires_at = VALUES(expires_at), attempts = 0,
        last_sent_at = VALUES(last_sent_at),
        window_start = IF(?, VALUES(window_start), window_start),
        sends_in_window = IF(?, 1, sends_in_window + 1)`,
-    [phone, sha256Hex(otp), new Date(now + CODE_TTL_MS), sentAt, sentAt, windowFresh ? 1 : 0, windowFresh ? 1 : 0],
+    [key, sha256Hex(otp), new Date(now + CODE_TTL_MS), sentAt, sentAt, windowFresh ? 1 : 0, windowFresh ? 1 : 0],
   )
-  console.log(`[signup-otp] code sent to ${phone.slice(0, 5)}…${phone.slice(-3)}`)
+  console.log(`[wa-otp] ${purpose} code sent to ${phone.slice(0, 5)}…${phone.slice(-3)}`)
   return { ok: true }
 }
 
 /** Checks the code; on success it is used up. */
-export async function verifySignupOtp(phone: string, otp: string): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function verifyWaOtp(key: string, otp: string): Promise<{ ok: true } | { ok: false; error: string }> {
   await ensureTable()
-  const row = await getRow(phone)
+  const row = await getRow(key)
   if (!row) return { ok: false, error: "Please request a WhatsApp code first." }
   if (row.attempts >= MAX_ATTEMPTS) return { ok: false, error: "Too many wrong codes. Request a new code." }
   if (new Date(row.expires_at).getTime() < Date.now()) return { ok: false, error: "The code has expired. Request a new code." }
   const good = crypto.timingSafeEqual(Buffer.from(row.code_hash), Buffer.from(sha256Hex(otp.trim())))
   if (!good) {
-    await dbQuery("UPDATE signup_otps SET attempts = attempts + 1 WHERE phone = ?", [phone])
+    await dbQuery("UPDATE wa_otps SET attempts = attempts + 1 WHERE otp_key = ?", [key])
     return { ok: false, error: "Wrong code. Please check WhatsApp and try again." }
   }
-  await dbQuery("DELETE FROM signup_otps WHERE phone = ?", [phone])
+  await dbQuery("DELETE FROM wa_otps WHERE otp_key = ?", [key])
   return { ok: true }
 }

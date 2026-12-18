@@ -4,11 +4,14 @@ import bcrypt from "bcryptjs"
 import { dbQuery } from "@/lib/server/db"
 import { phoneCandidates, phoneInSql } from "@/lib/server/phone"
 import { setSessionCookie } from "@/lib/server/session"
+import { verifyWaOtp } from "@/lib/server/wa-otp"
 
 const LoginSchema = z.object({
   identifier: z.string().trim().min(1).max(255),
-  password: z.string().min(1),
-})
+  // Either the WhatsApp code (default) or the password
+  password: z.string().min(1).optional(),
+  otp: z.string().trim().regex(/^\d{6}$/).optional(),
+}).refine((v) => v.password || v.otp, { message: "Enter the WhatsApp code or your password" })
 
 const getPhoneCandidates = phoneCandidates
 
@@ -18,6 +21,7 @@ export async function POST(req: Request) {
     const parsed = LoginSchema.safeParse(body)
     if (!parsed.success) return NextResponse.json({ ok: false, error: "Invalid input" }, { status: 400 })
 
+    const otp = parsed.data.otp
     const identifier = parsed.data.identifier.trim()
     const password = parsed.data.password
 
@@ -72,9 +76,14 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: false, error: "Invalid email/mobile or password" }, { status: 401 })
     }
 
-    const ok = await bcrypt.compare(password, user.password_hash)
-    if (!ok) {
-      return NextResponse.json({ ok: false, error: "Invalid email/mobile or password" }, { status: 401 })
+    if (otp) {
+      const check = await verifyWaOtp(`login:${user.id}`, otp)
+      if (!check.ok) return NextResponse.json({ ok: false, error: check.error }, { status: 401 })
+    } else {
+      const ok = await bcrypt.compare(password || "", user.password_hash)
+      if (!ok) {
+        return NextResponse.json({ ok: false, error: "Invalid email/mobile or password" }, { status: 401 })
+      }
     }
 
     await setSessionCookie(user.id)
